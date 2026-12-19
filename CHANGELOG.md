@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.3](https://github.com/woodleighschool/snipe-sync/compare/v2.0.2...v2.0.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **go:** update module cel.dev/cel-go (v0.33.4 → v0.33.5) ([#133](https://github.com/woodleighschool/snipe-sync/issues/133)) ([a329ad2](https://github.com/woodleighschool/snipe-sync/commit/a329ad2f173bf5f28edcbe9c15df83e540a1691c))
+* **go:** update module github.com/microsoftgraph/msgraph-sdk-go (v1.108.0 → v1.109.0) ([#131](https://github.com/woodleighschool/snipe-sync/issues/131)) ([6a008be](https://github.com/woodleighschool/snipe-sync/commit/6a008bef08c2683d53928d5f2c0474bab7523e7d))
+
 ## [2.0.2](https://github.com/woodleighschool/snipe-sync/compare/v2.0.1...v2.0.2) (2026-12-17)
 
 

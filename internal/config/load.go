@@ -1,10 +1,8 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -41,34 +39,22 @@ func load(paths []string, environment map[string]string) (*Config, error) {
 		mergeNode(document.Content[0], fragment.Content[0])
 	}
 
-	if err := substituteEnvironment(&document, func(name string) (string, bool) {
-		value, ok := environment[name]
-		return value, ok
-	}); err != nil {
+	bindings := map[yaml.Mark]string{}
+	if err := substituteEnvironment(&document, environment, bindings); err != nil {
 		return nil, err
 	}
-
-	var substituted bytes.Buffer
-	encoder := yaml.NewEncoder(&substituted)
-	if err := encoder.Encode(&document); err != nil {
-		return nil, fmt.Errorf("prepare config: %w", err)
-	}
-	if err := encoder.Close(); err != nil {
-		return nil, fmt.Errorf("prepare config: %w", err)
-	}
-
-	decoder := yaml.NewDecoder(&substituted)
-	decoder.KnownFields(true)
 	var cfg Config
-	if err := decoder.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("decode config: %w", err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return nil, fmt.Errorf("decode config: %w", err)
+	if err := document.Load(&cfg, yaml.WithKnownFields()); err != nil {
+		// A type error can quote even a truncated prefix of the substituted value.
+		if problems, ok := errors.AsType[*yaml.LoadErrors](err); ok {
+			for _, problem := range problems.Errors {
+				mark := problem.Mark
+				if name, ok := bindings[yaml.Mark{Line: mark.Line, Column: mark.Column}]; ok {
+					return nil, fmt.Errorf("invalid value for %s at %s", name, mark)
+				}
+			}
 		}
-		return nil, fmt.Errorf("decode config: multiple YAML documents are not supported")
+		return nil, fmt.Errorf("decode config: %w", err)
 	}
 
 	cfg.applyDefaults()
@@ -76,6 +62,9 @@ func load(paths []string, environment map[string]string) (*Config, error) {
 		Environment: environment,
 		Prefix:      "SNIPE_SYNC_",
 	}); err != nil {
+		if invalid, ok := errors.AsType[env.ParseError](err); ok {
+			return nil, fmt.Errorf("invalid environment override for %s", invalid.Name)
+		}
 		return nil, fmt.Errorf("parse environment: %w", err)
 	}
 	cfg.normalize()
@@ -99,20 +88,12 @@ func currentEnvironment() map[string]string {
 func readDocument(path string) (yaml.Node, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return yaml.Node{}, fmt.Errorf("read config %s: %w", path, err)
+		return yaml.Node{}, err
 	}
 
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
+	if err := yaml.Load(data, &document); err != nil {
 		return yaml.Node{}, fmt.Errorf("parse config %s: %w", path, err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return yaml.Node{}, fmt.Errorf("parse config %s: %w", path, err)
-		}
-		return yaml.Node{}, fmt.Errorf("parse config %s: multiple YAML documents are not supported", path)
 	}
 	if err := rejectDuplicateKeys(&document); err != nil {
 		return yaml.Node{}, fmt.Errorf("parse config %s: %w", path, err)
@@ -168,14 +149,15 @@ func mappingValue(mapping, key *yaml.Node) *yaml.Node {
 	return nil
 }
 
-func substituteEnvironment(node *yaml.Node, lookup func(string) (string, bool)) error {
+func substituteEnvironment(node *yaml.Node, environment map[string]string, bindings map[yaml.Mark]string) error {
 	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
 		match := environmentPlaceholder.FindStringSubmatch(node.Value)
 		if len(match) == 2 {
-			value, ok := lookup(match[1])
+			value, ok := environment[match[1]]
 			if !ok {
 				return fmt.Errorf("environment variable %s is not set", match[1])
 			}
+			bindings[yaml.Mark{Line: node.Line, Column: node.Column}] = match[1]
 			node.Value = value
 			return nil
 		}
@@ -184,7 +166,7 @@ func substituteEnvironment(node *yaml.Node, lookup func(string) (string, bool)) 
 		}
 	}
 	for _, child := range node.Content {
-		if err := substituteEnvironment(child, lookup); err != nil {
+		if err := substituteEnvironment(child, environment, bindings); err != nil {
 			return err
 		}
 	}

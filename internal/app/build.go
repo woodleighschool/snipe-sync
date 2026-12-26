@@ -261,8 +261,8 @@ func (t *snipeTarget) Snapshot(ctx context.Context, managedByLabel string) (*Tar
 	}
 	return &TargetSnapshot{
 		Users: snapshot.Users, Assets: snapshot.Assets,
-		Departments: catalogIDs(snapshot.Departments), Locations: catalogIDs(snapshot.Locations),
-		Statuses: catalogIDs(snapshot.Statuses), Manufacturers: catalogCounts(snapshot.Manufacturers),
+		Departments: snapshot.Departments.Entries(), Locations: snapshot.Locations.Entries(),
+		Statuses: snapshot.Statuses.Entries(), Manufacturers: catalogCounts(snapshot.Manufacturers),
 		ManagedByColumn: snapshot.ManagedBy.DBColumn,
 	}, nil
 }
@@ -290,16 +290,6 @@ func (t *snipeTarget) CheckoutAsset(
 	location *time.Location,
 ) error {
 	return t.client.CheckoutAsset(ctx, assetID, userID, checkoutAt, location)
-}
-
-func catalogIDs(catalog snipe.Catalog) map[string][]int64 {
-	result := make(map[string][]int64)
-	for name, entries := range catalog.Entries() {
-		for _, entry := range entries {
-			result[name] = append(result[name], entry.ID)
-		}
-	}
-	return result
 }
 
 func catalogCounts(catalog snipe.Catalog) map[string]int {

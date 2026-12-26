@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -137,5 +138,23 @@ func writeJSON(t *testing.T, response http.ResponseWriter, status int, value any
 	}
 	if err := json.NewEncoder(response).Encode(value); err != nil {
 		t.Fatalf("encode response: %v", err)
+	}
+}
+
+func TestJamfErrorsDoNotEchoResponses(t *testing.T) {
+	for _, tokenRejected := range []bool{true, false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/oauth/token" && !tokenRejected {
+				writeJSON(t, w, 200, map[string]any{"access_token": "fixture-token", "expires_in": 600})
+				return
+			}
+			http.Error(w, "denied fixture-secret", http.StatusForbidden)
+		}))
+		t.Cleanup(server.Close)
+		client := newClient(server.URL, "fixture-client", "fixture-secret", server.Client(), time.Now)
+		_, err := client.ListComputers(t.Context(), "jamf")
+		if err == nil || strings.Contains(err.Error(), "fixture-secret") || !strings.Contains(err.Error(), "403") {
+			t.Errorf("token rejection %v, error = %v", tokenRejected, err)
+		}
 	}
 }

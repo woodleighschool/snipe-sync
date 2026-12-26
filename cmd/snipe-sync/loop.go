@@ -14,22 +14,12 @@ type reconciler interface {
 }
 
 func runLoop(ctx context.Context, interval time.Duration, service reconciler, logger *slog.Logger) {
-	for {
+	for ctx.Err() == nil {
 		_ = runCycle(ctx, service, logger)
-		if ctx.Err() != nil {
-			return
-		}
-		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			return
-		case <-timer.C:
+		case <-time.After(interval):
 		}
 	}
 }
@@ -37,45 +27,59 @@ func runLoop(ctx context.Context, interval time.Duration, service reconciler, lo
 func runCycle(ctx context.Context, service reconciler, logger *slog.Logger) error {
 	started := time.Now()
 	result, err := service.Reconcile(ctx, true)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && result.Plan == nil {
 		return err
 	}
 	attributes := []any{"duration", time.Since(started)}
-	if result.Plan != nil {
-		logEvaluations(logger, *result.Plan)
-		userCounts := result.Plan.UserCounts()
-		assetCounts := result.Plan.AssetCounts()
-		attributes = append(attributes,
-			"users", len(result.Plan.Users), "users_create", userCounts[planner.UserCreate],
-			"users_update", userCounts[planner.UserUpdate], "users_move_department", userCounts[planner.UserMoveDepartment],
-			"assets", len(result.Plan.Assets), "assets_change", assetCounts[planner.AssetChange],
-			"assets_skipped", assetCounts[planner.AssetSkipped],
-		)
+	level := slog.LevelDebug
+	if plan := result.Plan; plan != nil {
+		logEvaluations(ctx, logger, plan)
+		t := totalsFor(plan)
+		attributes = append(attributes, "users", t.Users, "user_actions", t.UserActions,
+			"assets", t.Assets, "asset_results", t.AssetResults, "warnings", t.Warnings)
+		if t.Warnings > 0 {
+			level = slog.LevelInfo
+		}
 	}
-	if result.Apply != nil {
-		attributes = append(attributes,
-			"users_applied", result.Apply.UsersApplied,
-			"assets_applied", result.Apply.AssetsApplied,
-			"errors", len(result.Apply.Failures),
-		)
+	if applied := result.Apply; applied != nil {
+		partial := 0
+		for _, asset := range applied.Assets {
+			if asset.Status() == "partial" {
+				partial++
+				logger.WarnContext(ctx, "asset partially applied", "serial", asset.SerialNumber,
+					"patch", asset.Patch, "checkin", asset.Checkin, "checkout", asset.Checkout)
+			}
+		}
+		attributes = append(attributes, "users_applied", applied.UsersApplied,
+			"assets_applied", applied.AssetsApplied, "assets_partially_applied", partial, "errors", len(applied.Failures))
+		if applied.UsersApplied+applied.AssetsApplied+partial > 0 {
+			level = slog.LevelInfo
+		}
 	}
-	if err != nil {
+	switch {
+	case ctx.Err() != nil:
+		logger.InfoContext(ctx, "reconciliation interrupted", attributes...)
+	case err != nil:
 		logger.ErrorContext(ctx, "reconciliation failed", append(attributes, "error", err)...)
-	} else {
-		logger.DebugContext(ctx, "reconciliation complete", attributes...)
+	default:
+		logger.Log(ctx, level, "reconciliation complete", attributes...)
 	}
 	return err
 }
 
-func logEvaluations(logger *slog.Logger, plan planner.Plan) {
+func logEvaluations(ctx context.Context, logger *slog.Logger, plan *planner.Plan) {
 	for _, user := range plan.Users {
 		if user.Action == planner.UserNoop {
-			logger.Debug("user evaluated", "email", user.Email, "action", user.Action)
+			logger.DebugContext(ctx, "user evaluated", "email", user.Email, "action", user.Action)
 		}
 	}
 	for _, asset := range plan.Assets {
-		if asset.Result != planner.AssetChange {
-			logger.Debug("asset evaluated", "source", asset.Source, "serial", asset.SerialNumber, "result", asset.Result, "skip_reason", asset.SkipReason, "note", asset.Note)
+		if asset.Warning != "" {
+			logger.WarnContext(ctx, "asset needs attention", "source", asset.Source, "serial", asset.SerialNumber, "warning", asset.Warning)
+		}
+		if asset.Result != planner.AssetChange || len(asset.SkippedFields) > 0 {
+			logger.DebugContext(ctx, "asset evaluated", "source", asset.Source, "serial", asset.SerialNumber,
+				"result", asset.Result, "skip_reason", asset.SkipReason, "skipped_fields", asset.SkippedFields, "note", asset.Note)
 		}
 	}
 }

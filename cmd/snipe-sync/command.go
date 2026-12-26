@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 
 	"github.com/woodleighschool/snipe-sync/internal/app"
@@ -34,7 +33,7 @@ func newRootCommand() (*cobra.Command, *commandOutput) {
 	command.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		return output.start(cmd)
 	}
-	command.SetVersionTemplate(fmt.Sprintf("snipe-sync %s (commit %s, built %s)\n", version, commit, date))
+	command.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	command.PersistentFlags().Bool("no-progress", false, "Disable terminal progress")
 	command.PersistentFlags().StringArrayVar(
 		&c.configPaths,
@@ -69,14 +68,14 @@ func (c *cli) validateCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			if _, err := c.loadConfig(command); err != nil {
-				return fmt.Errorf("validate configuration: %w", err)
+				return err
 			}
 			if jsonOutput {
 				return json.NewEncoder(command.OutOrStdout()).Encode(struct {
 					Valid bool `json:"valid"`
 				}{true})
 			}
-			_, err := fmt.Fprintln(command.OutOrStdout(), newTextStyle(command.OutOrStdout()).paint("✓ Configuration is valid.", color.FgHiGreen))
+			_, err := fmt.Fprintln(command.OutOrStdout(), newTextStyle(command.OutOrStdout()).heading("Configuration", "complete"), "valid")
 			return err
 		},
 	}
@@ -85,8 +84,7 @@ func (c *cli) validateCommand() *cobra.Command {
 }
 
 func (c *cli) reconciliationCommand(apply bool) *cobra.Command {
-	var includeUnchanged bool
-	var jsonOutput bool
+	var verbose, jsonOutput bool
 	name, description := "plan", "Fetch complete snapshots and print a read-only reconciliation plan"
 	if apply {
 		name, description = "apply", "Apply one reconciliation cycle and print its result"
@@ -105,10 +103,10 @@ func (c *cli) reconciliationCommand(apply bool) *cobra.Command {
 				return fmt.Errorf("start service: %w", err)
 			}
 			result, reconcileErr := service.Reconcile(command.Context(), apply)
-			return reportResult(command.OutOrStdout(), jsonOutput, includeUnchanged, result, reconcileErr)
+			return reportResult(command.OutOrStdout(), jsonOutput, verbose, result, reconcileErr)
 		},
 	}
-	command.Flags().BoolVar(&includeUnchanged, "all", false, "Include unchanged users and assets in the human report")
+	command.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show unchanged items, policy decisions and individual writes")
 	command.Flags().BoolVar(&jsonOutput, "json", false, "Write the final report as JSON")
 	return command
 }
@@ -127,7 +125,7 @@ func (c *cli) runCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("start service: %w", err)
 			}
-			c.output.logger.Info("Service started", "version", version)
+			c.output.logger.InfoContext(command.Context(), "Service started", "version", version)
 			runLoop(command.Context(), cfg.Reconcile.PollInterval.Duration, service, c.output.logger)
 			return nil
 		},
@@ -162,21 +160,26 @@ func newSchemaCommand() *cobra.Command {
 }
 
 func newVersionCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "version",
-		Short: "Show version information",
-		Args:  cobra.NoArgs,
+	var jsonOutput bool
+	command := &cobra.Command{
+		Use: "version", Short: "Print build information", Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintf(command.OutOrStdout(), "snipe-sync %s (commit %s, built %s)\n", version, commit, date)
+			out := command.OutOrStdout()
+			if jsonOutput {
+				return json.NewEncoder(out).Encode(map[string]string{"version": version, "commit": commit, "date": date})
+			}
+			_, err := fmt.Fprintf(out, "snipe-sync %s (commit %s, built %s)\n", version, commit, date)
 			return err
 		},
 	}
+	command.Flags().BoolVar(&jsonOutput, "json", false, "Write one JSON report")
+	return command
 }
 
 func (c *cli) loadConfig(command *cobra.Command) (*config.Config, error) {
 	cfg, err := config.Load(c.configPaths...)
 	if err != nil {
-		return nil, fmt.Errorf("load configuration: %w", err)
+		return nil, fmt.Errorf("config: %w", err)
 	}
 	if c.output.daemon && !command.Flags().Changed("log-level") {
 		c.output.threshold.Set(cfg.ParsedLevel)

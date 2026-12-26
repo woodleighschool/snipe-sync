@@ -40,7 +40,7 @@ func (c *Client) ListIntuneDevices(ctx context.Context, source string) ([]domain
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("list Intune devices: %w", err)
+		return nil, fmt.Errorf("list Intune devices: %w", requestError{err})
 	}
 	if page == nil {
 		return nil, fmt.Errorf("list Intune devices: Graph returned no response")
@@ -85,7 +85,7 @@ func (c *Client) ListIntuneDevices(ctx context.Context, source string) ([]domain
 		seenLinks[*nextLink] = struct{}{}
 		page, err = devicemanagement.NewManagedDevicesRequestBuilder(*nextLink, c.graph.GetAdapter()).Get(ctx, nil)
 		if err != nil {
-			return nil, fmt.Errorf("page Intune devices: %w", err)
+			return nil, fmt.Errorf("page Intune devices: %w", requestError{err})
 		}
 		if page == nil {
 			return nil, fmt.Errorf("page Intune devices: Graph returned no response")

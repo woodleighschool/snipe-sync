@@ -330,8 +330,8 @@ func validateNonEmptyUnique(path string, values []string, foldCase bool) error {
 
 func validateHTTPURL(rawURL string) error {
 	parsed, err := url.ParseRequestURI(rawURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
-		return fmt.Errorf("must be an absolute HTTP URL")
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return fmt.Errorf("must be an absolute HTTP URL without credentials, query or fragment")
 	}
 	return nil
 }

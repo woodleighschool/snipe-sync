@@ -52,8 +52,8 @@ func NewClient(config Config) (*Client, error) {
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
 		return nil, fmt.Errorf("jamf URL: must use HTTP or HTTPS")
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, fmt.Errorf("jamf URL: must not contain a query or fragment")
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("jamf URL: must not contain credentials, a query or a fragment")
 	}
 
 	return newClient(
@@ -115,6 +115,14 @@ func (c *Client) request(
 		if requestErr != nil {
 			return nil, fmt.Errorf("call Jamf API: %w", requestErr)
 		}
+		if !slices.Contains(successCodes, response.StatusCode) {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusUnauthorized && attempt == 0 {
+				c.invalidateToken(token)
+				continue
+			}
+			return nil, httpError(response.StatusCode)
+		}
 		body, readErr := io.ReadAll(response.Body)
 		closeErr := response.Body.Close()
 		if readErr != nil {
@@ -122,13 +130,6 @@ func (c *Client) request(
 		}
 		if closeErr != nil {
 			return nil, fmt.Errorf("close Jamf response: %w", closeErr)
-		}
-		if response.StatusCode == http.StatusUnauthorized && attempt == 0 {
-			c.invalidateToken(token)
-			continue
-		}
-		if !containsStatus(successCodes, response.StatusCode) {
-			return nil, newHTTPError(response.StatusCode, body)
 		}
 		return body, nil
 	}
@@ -163,15 +164,8 @@ func (c *Client) token(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("request Jamf token: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes+1))
-		closeErr := response.Body.Close()
-		if readErr != nil {
-			return "", fmt.Errorf("read Jamf token error: %w", readErr)
-		}
-		if closeErr != nil {
-			return "", fmt.Errorf("close Jamf token error response: %w", closeErr)
-		}
-		return "", fmt.Errorf("request Jamf token: %w", newHTTPError(response.StatusCode, body))
+		_ = response.Body.Close()
+		return "", fmt.Errorf("request Jamf token: %w", httpError(response.StatusCode))
 	}
 	var result struct {
 		AccessToken string `json:"access_token"`
@@ -211,8 +205,4 @@ func encodePayload(payload any) ([]byte, error) {
 		return nil, fmt.Errorf("encode Jamf request: %w", err)
 	}
 	return encoded, nil
-}
-
-func containsStatus(statuses []int, status int) bool {
-	return slices.Contains(statuses, status)
 }

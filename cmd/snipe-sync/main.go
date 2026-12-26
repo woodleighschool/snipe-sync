@@ -22,11 +22,12 @@ func main() {
 }
 
 func run() int {
-	ctx, stop := signalContext()
+	ctx, stop, interrupt := signalContext()
 	defer stop()
 	command, output := newRootCommand()
+	output.interrupt = interrupt
 	executed, err := command.ExecuteContextC(ctx)
-	output.finish(executed, err)
+	err = output.finish(executed, err)
 	if errors.Is(context.Cause(ctx), errInterrupted) {
 		return 130
 	}
@@ -39,7 +40,7 @@ func run() int {
 	return 0
 }
 
-func signalContext() (context.Context, context.CancelFunc) {
+func signalContext() (context.Context, context.CancelFunc, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -58,5 +59,5 @@ func signalContext() (context.Context, context.CancelFunc) {
 			signal.Stop(signals)
 		}
 	}()
-	return ctx, func() { cancel(context.Canceled) }
+	return ctx, func() { cancel(context.Canceled) }, func() { cancel(errInterrupted) }
 }

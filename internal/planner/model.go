@@ -4,6 +4,7 @@ package planner
 import (
 	"time"
 
+	"github.com/woodleighschool/snipe-sync/internal/config"
 	"github.com/woodleighschool/snipe-sync/internal/domain"
 )
 
@@ -17,13 +18,14 @@ const (
 	UserNoop           UserAction = "noop"
 )
 
-// AssetResult identifies whether an asset changes, remains unchanged, or is skipped.
+// AssetResult distinguishes policy exclusions from skips caused by missing data.
 type AssetResult string
 
 const (
 	AssetChange    AssetResult = "change"
 	AssetUnchanged AssetResult = "unchanged"
 	AssetSkipped   AssetResult = "skipped"
+	AssetExcluded  AssetResult = "excluded"
 )
 
 // UserPlan is one complete target user decision.
@@ -37,26 +39,28 @@ type UserPlan struct {
 
 // AssetPlan is one complete target asset decision.
 type AssetPlan struct {
-	Source            string            `json:"source"`
-	Namespace         string            `json:"namespace,omitempty"`
-	DeviceID          string            `json:"device_id,omitempty"`
-	SerialNumber      string            `json:"serial_number"`
-	AssetID           int64             `json:"asset_id,omitempty"`
-	CurrentName       string            `json:"current_name,omitempty"`
-	DesiredName       string            `json:"desired_name,omitempty"`
-	CurrentAssignment string            `json:"current_assignment,omitempty"`
-	DesiredAssignment string            `json:"desired_assignment,omitempty"`
-	CurrentManagedBy  string            `json:"current_managed_by,omitempty"`
-	DesiredManagedBy  string            `json:"desired_managed_by,omitempty"`
-	CurrentStatus     string            `json:"current_status,omitempty"`
-	DesiredStatus     string            `json:"desired_status,omitempty"`
-	Patch             domain.AssetPatch `json:"patch"`
-	Checkin           bool              `json:"checkin"`
-	CheckoutUser      string            `json:"checkout_user,omitempty"`
-	CheckoutAt        time.Time         `json:"checkout_at,omitzero"`
-	Result            AssetResult       `json:"result"`
-	SkipReason        string            `json:"skip_reason,omitempty"`
-	Note              string            `json:"note,omitempty"`
+	Source            string              `json:"source"`
+	Namespace         string              `json:"namespace,omitempty"`
+	DeviceID          string              `json:"device_id,omitempty"`
+	SerialNumber      string              `json:"serial_number"`
+	AssetID           int64               `json:"asset_id,omitempty"`
+	CurrentName       string              `json:"current_name,omitempty"`
+	DesiredName       string              `json:"desired_name,omitempty"`
+	CurrentAssignment string              `json:"current_assignment,omitempty"`
+	DesiredAssignment string              `json:"desired_assignment,omitempty"`
+	CurrentManagedBy  string              `json:"current_managed_by,omitempty"`
+	DesiredManagedBy  string              `json:"desired_managed_by,omitempty"`
+	CurrentStatus     string              `json:"current_status,omitempty"`
+	DesiredStatus     string              `json:"desired_status,omitempty"`
+	Patch             domain.AssetPatch   `json:"patch"`
+	Checkin           bool                `json:"checkin"`
+	CheckoutUser      string              `json:"checkout_user,omitempty"`
+	CheckoutAt        time.Time           `json:"checkout_at,omitzero"`
+	Result            AssetResult         `json:"result"`
+	SkipReason        string              `json:"skip_reason,omitempty"`
+	SkippedFields     []config.AssetField `json:"skipped_fields,omitempty"`
+	Warning           string              `json:"warning,omitempty"`
+	Note              string              `json:"note,omitempty"`
 }
 
 // HasChanges reports whether the plan contains any target mutation.
@@ -82,7 +86,7 @@ func (p Plan) UserCounts() map[UserAction]int {
 
 // AssetCounts summarizes asset results.
 func (p Plan) AssetCounts() map[AssetResult]int {
-	counts := map[AssetResult]int{AssetChange: 0, AssetUnchanged: 0, AssetSkipped: 0}
+	counts := map[AssetResult]int{AssetChange: 0, AssetUnchanged: 0, AssetSkipped: 0, AssetExcluded: 0}
 	for _, asset := range p.Assets {
 		counts[asset.Result]++
 	}

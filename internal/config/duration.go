@@ -20,7 +20,7 @@ func (d *Duration) UnmarshalText(text []byte) error {
 	value := strings.TrimSpace(string(text))
 	parsed, err := time.ParseDuration(value)
 	if err != nil {
-		return fmt.Errorf("invalid duration %q: %w", value, err)
+		return fmt.Errorf("invalid duration, expected a value such as 5m")
 	}
 	d.Duration = parsed
 	d.set = true

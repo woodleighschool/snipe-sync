@@ -1,29 +1,22 @@
 package main
 
 import (
-	"io"
+	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
-	"fmt"
-	"sync"
-
 	"github.com/dustin/go-humanize"
 	"github.com/fatih/color"
 	"github.com/mattn/go-runewidth"
-	"golang.org/x/term"
 )
 
 type activity struct {
 	stage, progress, status bool
 	label, detail, unit     string
 	current, total          int64
-	elapsed                 time.Duration
-	err                     string
 }
 
 func readActivity(record slog.Record, attrs []slog.Attr) activity {
@@ -40,16 +33,10 @@ func readActivity(record slog.Record, attrs []slog.Attr) activity {
 			a.current = activityCount(attr.Value)
 		case "total":
 			a.total = activityCount(attr.Value)
-		case "elapsed":
-			a.elapsed = time.Duration(activityCount(attr.Value))
 		case "unit":
 			a.unit = attr.Value.String()
 		case "detail":
 			a.detail = attr.Value.String()
-		case "error":
-			if attr.Value.Any() != nil {
-				a.err = attr.Value.String()
-			}
 		}
 		return true
 	}
@@ -64,9 +51,6 @@ func activityCount(value slog.Value) int64 {
 	if value.Kind() == slog.KindInt64 {
 		return value.Int64()
 	}
-	if value.Kind() == slog.KindDuration {
-		return int64(value.Duration())
-	}
 	return 0
 }
 
@@ -79,66 +63,12 @@ type progressLine struct {
 	announced time.Time
 }
 
-// terminalProgress owns a bounded transient region. Its clock, activity
-// updates and persistent writes share one lock: no renderer can repaint a
-// stale frame after a report has begun scrolling the terminal.
-type terminalProgress struct {
-	mu           sync.Mutex
-	out          io.Writer
-	style        textStyle
-	rows         []progressLine
-	shown        int
-	last         string
-	quit, exited chan struct{}
-	stopped      bool
-	plain        bool
+type progressState struct {
+	style textStyle
+	rows  []progressLine
 }
 
-func newTerminalProgress(out io.Writer) *terminalProgress {
-	p := &terminalProgress{out: out, style: newTextStyle(out)}
-	if terminalOutput(out) {
-		p.quit, p.exited = make(chan struct{}), make(chan struct{})
-		go p.run()
-	}
-	return p
-}
-
-// startPlain uses the same operation lifetime but emits sparse append-only
-// milestones. Fast phases stay quiet, and transfer chunks never become logs.
-func (p *terminalProgress) startPlain() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.plain = true
-	if p.quit == nil {
-		p.quit, p.exited = make(chan struct{}), make(chan struct{})
-		go p.run()
-	}
-}
-
-func (p *terminalProgress) run() {
-	defer close(p.exited)
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case now := <-ticker.C:
-			p.mu.Lock()
-			if !p.stopped {
-				p.draw(now)
-			}
-			p.mu.Unlock()
-		case <-p.quit:
-			return
-		}
-	}
-}
-
-func (p *terminalProgress) update(a activity) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.stopped {
-		return
-	}
+func (p *progressState) update(a activity) {
 	switch {
 	case a.stage:
 		p.rows = append(p.rows, progressLine{activity: a, started: time.Now()})
@@ -155,45 +85,7 @@ func (p *terminalProgress) update(a activity) {
 	}
 }
 
-// write suspends the live region while the original stream receives its
-// persistent text. The next clock tick can render only still-active work.
-func (p *terminalProgress) write(out io.Writer, text string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.clear()
-	_, err := io.WriteString(out, text)
-	return err
-}
-
-func (p *terminalProgress) stop() {
-	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		return
-	}
-	p.stopped = true
-	p.clear()
-	p.rows = nil
-	if p.quit != nil {
-		close(p.quit)
-	}
-	p.mu.Unlock()
-	if p.exited != nil {
-		<-p.exited
-	}
-}
-
-func (p *terminalProgress) size() (int, int) {
-	if file, ok := p.out.(*os.File); ok {
-		if width, height, err := term.GetSize(int(file.Fd())); err == nil && width > 0 && height > 0 {
-			return width, height
-		}
-	}
-	return 100, 28
-}
-
-// view shows active operations without preserving completed work.
-func (p *terminalProgress) view(now time.Time, width, height int) string {
+func (p *progressState) view(now time.Time, width, height int) string {
 	var lines []string
 	budget := min(6, max(0, height-1))
 	frame := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}[(now.UnixMilli()/100)%10]
@@ -209,63 +101,26 @@ func (p *terminalProgress) view(now time.Time, width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (p *terminalProgress) draw(now time.Time) {
-	if p.plain {
-		if len(p.rows) == 0 {
-			return
-		}
-		row := &p.rows[len(p.rows)-1]
-		if now.Sub(row.started) < 2*time.Second || !row.announced.IsZero() && now.Sub(row.announced) < 30*time.Second {
-			return
-		}
-		line := cleanLine(row.label)
-
-		if row.detail != "" {
-			line += ": " + cleanLine(row.detail)
-		}
-		if row.total > 0 {
-			line += fmt.Sprintf(" (%d / %d %s)", row.current, row.total, cleanLine(row.unit))
-		}
-		_, _ = fmt.Fprintf(p.out, "%s (%s)\n", line, now.Sub(row.started).Round(time.Second))
-		row.announced = now
-
-		return
-	}
-
-	width, height := p.size()
-	text := p.view(now, width, height)
-	if text == p.last {
-		return
-	}
-	// Erase and repaint in one write so frames do not expose a blank region.
-	_, _ = io.WriteString(p.out, p.erase()+text)
-	p.last = text
-	p.shown = 0
-	if text != "" {
-		p.shown = strings.Count(text, "\n") + 1
-	}
-}
-
-func (p *terminalProgress) erase() string {
-	if p.shown == 0 {
+func (p *progressState) plain(now time.Time) string {
+	if len(p.rows) == 0 {
 		return ""
 	}
-	if p.shown == 1 {
-		return "\r\x1b[J"
+	row := &p.rows[len(p.rows)-1]
+	if now.Sub(row.started) < 2*time.Second || !row.announced.IsZero() && now.Sub(row.announced) < 30*time.Second {
+		return ""
 	}
-	return fmt.Sprintf("\r\x1b[%dA\x1b[J", p.shown-1)
+	line := cleanLine(row.label)
+
+	if row.detail != "" {
+		line += ": " + cleanLine(row.detail)
+	}
+	if row.total > 0 {
+		line += fmt.Sprintf(" (%d / %d %s)", row.current, row.total, cleanLine(row.unit))
+	}
+	row.announced = now
+	return fmt.Sprintf("%s (%s)\n", line, now.Sub(row.started).Round(time.Second))
 }
 
-func (p *terminalProgress) clear() {
-	if p.shown == 0 {
-		return
-	}
-	_, _ = io.WriteString(p.out, p.erase())
-	p.shown, p.last = 0, ""
-}
-
-// barWidth is the width of a transfer's bar, which is dropped first when a
-// row does not fit.
 const barWidth = 20
 
 // segment is rendered text with the plain text that sets its width.
@@ -277,7 +132,7 @@ func progressText(style textStyle, line *progressLine, width int, now time.Time,
 		mark = ""
 	}
 	const indent = ""
-	attribute := color.FgHiCyan
+	attribute := color.Faint
 	faint := func(text string) segment { return segment{text, style.paint(text, color.Faint)} }
 	var bar, counts segment
 	if line.unit != "" {
@@ -286,7 +141,7 @@ func progressText(style textStyle, line *progressLine, width int, now time.Time,
 			counts = faint(amounts(line.current, line.total, line.unit))
 			filled := int(min(barWidth, max(0, barWidth*line.current/line.total)))
 			done, left := strings.Repeat("━", filled), strings.Repeat("─", barWidth-filled)
-			bar = segment{done + left, style.paint(done, color.FgHiCyan) + style.paint(left, color.Faint)}
+			bar = segment{done + left, style.paint(done, color.Bold) + style.paint(left, color.Faint)}
 		}
 	}
 	var elapsed segment
@@ -336,7 +191,7 @@ func progressText(style textStyle, line *progressLine, width int, now time.Time,
 	if mark != "" {
 		text.WriteString(style.paint(mark, attribute) + " ")
 	}
-	text.WriteString(runewidth.Truncate(label, max(0, available-measure(parts...)), tail))
+	text.WriteString(style.paint(runewidth.Truncate(label, max(0, available-measure(parts...)), tail), color.Bold, color.FgHiMagenta))
 	for i, part := range parts {
 		if part.plain != "" {
 			separator := " "

@@ -109,12 +109,12 @@ func TestListEntraUserDeltaRejectsIncompleteRound(t *testing.T) {
 func TestListEntraUserDeltaClassifiesExpiredLink(t *testing.T) {
 	client := newTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return jsonResponse(http.StatusGone, map[string]any{
-			"error": map[string]string{"code": "syncStateNotFound", "message": "expired"},
+			"error": map[string]string{"code": "syncStateNotFound", "message": "sensitive response"},
 		}), nil
 	}))
 
 	_, err := client.ListEntraUserDelta(context.Background(), "https://graph.test/v1.0/users/delta?$deltatoken=expired")
-	if !errors.Is(err, ErrDeltaExpired) {
+	if !errors.Is(err, ErrDeltaExpired) || strings.Contains(err.Error(), "sensitive response") {
 		t.Fatalf("ListEntraUserDelta error = %v, want ErrDeltaExpired", err)
 	}
 }
@@ -156,5 +156,17 @@ func TestListEntraGroupUserIDsReadsTransitivePages(t *testing.T) {
 	}
 	if want := []string{"user-1", "user-2", "user-3"}; !slices.Equal(userIDs, want) {
 		t.Errorf("user IDs = %v, want %v", userIDs, want)
+	}
+}
+
+func TestDeltaErrorOmitsContinuationAndServerMessages(t *testing.T) {
+	client := newTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonResponse(http.StatusForbidden, map[string]any{
+			"error": map[string]string{"code": "Forbidden", "message": "private-marker"},
+		}), nil
+	}))
+	_, err := client.ListEntraUserDelta(t.Context(), "https://graph.test/v1.0/users/delta?$deltatoken=private-marker")
+	if err == nil || strings.Contains(err.Error(), "private-marker") || !strings.Contains(err.Error(), "403") {
+		t.Errorf("delta failure = %v", err)
 	}
 }

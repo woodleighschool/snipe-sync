@@ -36,17 +36,17 @@ func TestSnapshotReadsCompleteNormalizedTargetState(t *testing.T) {
 		case "/api/v1/statuslabels":
 			rows = []any{
 				map[string]any{"id": 2, "name": "Ready", "type": "deployable"},
-				map[string]any{"id": 3, "name": "Archived", "type": "archived"},
+				map[string]any{"id": 3, "name": "Retired", "type": "archived"},
 			}
 		case "/api/v1/manufacturers":
 			rows = []any{map[string]any{"id": 4, "name": "Example Computers"}}
 		case "/api/v1/fields":
 			rows = []any{map[string]any{"id": 5, "name": "Managed By", "db_column_name": "_snipeit_managed_by_5"}}
 		case "/api/v1/hardware":
-			if request.URL.Query().Get("status") == "3" {
-				rows = []any{assetFixture(12, "SERIAL-ARCHIVED", "Archived", "archived")}
+			if request.URL.Query().Get("status_id") == "3" {
+				rows = []any{assetFixture(12, "SERIAL-ARCHIVED", 3, "Retired")}
 			} else {
-				rows = []any{assetFixture(11, " serial-present ", "Ready", "deployable")}
+				rows = []any{assetFixture(11, " serial-present ", 2, "Ready")}
 			}
 		default:
 			http.NotFound(response, request)
@@ -74,8 +74,29 @@ func TestSnapshotReadsCompleteNormalizedTargetState(t *testing.T) {
 	if got, want := snapshot.ManagedBy.DBColumn, "_snipeit_managed_by_5"; got != want {
 		t.Errorf("custom field column = %q, want %q", got, want)
 	}
-	if got := snapshot.Departments.Entries()["department a"]; len(got) != 1 || got[0].ID != 2 {
+	if got := snapshot.Departments.Entries()["department a"]; len(got) != 1 || got[0] != 2 {
 		t.Errorf("department entries = %#v", got)
+	}
+}
+
+func TestSnapshotRejectsAnAssetOutsideItsStatusFilter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var row any
+		if r.URL.Path == "/statuslabels" {
+			row = map[string]any{"id": 2, "name": "Ready", "type": "deployable"}
+		} else {
+			row = assetFixture(5, "SERIAL", 3, "Retired")
+		}
+		writeJSON(t, w, map[string]any{"total": 1, "rows": []any{row}})
+	}))
+	t.Cleanup(server.Close)
+	client := newClient(server.URL, "fixture-key", server.Client())
+	statuses, err := client.listCatalog(t.Context(), "statuslabels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.listAssets(t.Context(), statuses, "Managed By"); err == nil {
+		t.Fatal("accepted an inconsistent hardware snapshot")
 	}
 }
 
@@ -154,11 +175,11 @@ func TestWriteOperationsUseSparseSnipeContracts(t *testing.T) {
 	}
 }
 
-func assetFixture(id int, serial, status, statusType string) map[string]any {
+func assetFixture(id int, serial string, statusID int, status string) map[string]any {
 	return map[string]any{
 		"id": id, "asset_tag": "TAG", "serial": serial, "name": "CURRENT",
 		"assigned_to":   map[string]any{"id": 7, "type": "user", "email": "casey@example.invalid"},
-		"status_label":  map[string]any{"id": id, "name": status, "type": statusType},
+		"status_label":  map[string]any{"id": statusID, "name": status},
 		"manufacturer":  map[string]any{"name": "Example Computers"},
 		"custom_fields": map[string]any{"Managed By": map[string]any{"value": "primary"}},
 	}
@@ -169,5 +190,41 @@ func writeJSON(t *testing.T, response http.ResponseWriter, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(response).Encode(value); err != nil {
 		t.Errorf("encode response: %v", err)
+	}
+}
+
+func TestUserCreationDoesNotReportReflectedSecrets(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(status)
+			writeJSON(t, w, map[string]any{"status": "error", "messages": map[string]any{
+				"password":         []any{"private response", payload["password"]},
+				"private response": r.Header.Get("Authorization"),
+			}})
+		}))
+		t.Cleanup(server.Close)
+		client := newClient(server.URL, "fixture-key", server.Client())
+		_, err := client.CreateUser(t.Context(), domain.UserPatch{})
+		if err == nil || strings.Contains(err.Error(), "fixture-key") || strings.Contains(err.Error(), "private response") {
+			t.Fatalf("status %d, error = %v", status, err)
+		}
+		if status == http.StatusOK && !strings.Contains(err.Error(), "password") {
+			t.Fatalf("rejected field missing from %v", err)
+		}
+	}
+}
+
+func TestStatusCatalogRequiresKnownClassification(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"total": 1, "rows": []any{map[string]any{"id": 2, "name": "Retired", "type": "unknown"}}})
+	}))
+	t.Cleanup(server.Close)
+	c := newClient(server.URL, "key", server.Client())
+	if _, err := c.listCatalog(t.Context(), "statuslabels"); err == nil {
+		t.Fatal("unknown status classification was accepted")
 	}
 }

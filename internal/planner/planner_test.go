@@ -3,6 +3,7 @@ package planner_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,15 +18,19 @@ func TestPlannerReconcilesUsersAndPreservesIncompleteLocation(t *testing.T) {
 	createdAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	input := plannerInput()
 	input.Users = []domain.User{
+		{Present: true, UserPrincipalName: "incomplete@example.invalid"},
+		{Present: true, UserPrincipalName: "EXCLUDED@example.invalid", GivenName: "Excluded"},
 		{Present: true, GivenName: "New", Surname: "User", MailNickname: "new", UserPrincipalName: "NEW@EXAMPLE.INVALID", Department: "Department A", CreatedAt: createdAt, Groups: []string{"group_a"}, GroupsComplete: true},
 		{Present: true, GivenName: "Casey", Surname: "Changed", MailNickname: "casey", UserPrincipalName: "casey@example.invalid", Department: "Department A", GroupsComplete: false},
 		{Present: true, GivenName: "Same", Surname: "User", MailNickname: "same", UserPrincipalName: "same@example.invalid", Department: "Department A", Groups: []string{"group_a"}, GroupsComplete: true},
 	}
 	input.TargetUsers = map[string]domain.TargetUser{
-		"casey@example.invalid": {ID: 1, Email: "casey@example.invalid", GivenName: "Casey", Surname: "Old", Username: "casey", DepartmentID: 2, LocationID: 99},
-		"same@example.invalid":  {ID: 2, Email: "same@example.invalid", GivenName: "Same", Surname: "User", Username: "same", DepartmentID: 2, LocationID: 3},
-		"gone@example.invalid":  {ID: 3, Email: "gone@example.invalid", DepartmentID: 2},
-		"done@example.invalid":  {ID: 4, Email: "done@example.invalid", DepartmentID: 17},
+		"incomplete@example.invalid": {ID: 5, DepartmentID: 2},
+		"excluded@example.invalid":   {ID: 6, DepartmentID: 2},
+		"casey@example.invalid":      {ID: 1, Email: "casey@example.invalid", GivenName: "Casey", Surname: "Old", Username: "casey", DepartmentID: 2, LocationID: 99},
+		"same@example.invalid":       {ID: 2, Email: "same@example.invalid", GivenName: "Same", Surname: "User", Username: "same", DepartmentID: 2, LocationID: 3},
+		"gone@example.invalid":       {ID: 3, Email: "gone@example.invalid", DepartmentID: 2},
+		"done@example.invalid":       {ID: 4, Email: "done@example.invalid", DepartmentID: 17},
 	}
 
 	plan, err := engine.Plan(input)
@@ -59,8 +64,10 @@ func TestPlannerReconcilesUsersAndPreservesIncompleteLocation(t *testing.T) {
 		t.Fatalf("absent user lost current snapshot: %#v", current)
 	}
 
-	if _, exists := users["done@example.invalid"]; exists {
-		t.Error("absent user already in configured department produced a plan")
+	for _, email := range []string{"done@example.invalid", "incomplete@example.invalid", "excluded@example.invalid"} {
+		if plan, exists := users[email]; exists {
+			t.Errorf("unexpected change for %s: %+v", email, plan)
+		}
 	}
 }
 
@@ -93,7 +100,7 @@ func TestPlannerSelectsNewestRecordAndHighestPrioritySource(t *testing.T) {
 	if selected.Patch.ManagedBy == nil || *selected.Patch.ManagedBy != "Primary MDM" {
 		t.Errorf("managed-by patch = %v, want Primary MDM", selected.Patch.ManagedBy)
 	}
-	if got := assets["MISSING"].SkipReason; got != "missing in Snipe" {
+	if got := assets["MISSING"].Warning; got != "missing in Snipe" {
 		t.Errorf("missing asset reason = %q", got)
 	}
 }
@@ -112,7 +119,7 @@ func TestPlannerPreservesAndChangesAssignmentsAtEvidenceBoundary(t *testing.T) {
 			{ID: "created", SerialNumber: "CREATED", Name: "DEVICE", PrimaryUserPrincipalName: "created@example.invalid"},
 			{ID: "missing", SerialNumber: "MISSING-USER", Name: "DEVICE", PrimaryUserPrincipalName: "missing@example.invalid"},
 			{ID: "blank", SerialNumber: "BLANK", Name: ""},
-			{ID: "field-skip", SerialNumber: "FIELD-SKIP", Name: "DESIRED"},
+			{ID: "field-skip", SerialNumber: "FIELD-SKIP", Name: "DESIRED", PrimaryUserPrincipalName: "unmanaged@example.invalid"},
 			{ID: "checkin", SerialNumber: "CHECKIN", Name: "ORDINARY"},
 			{ID: "correct", SerialNumber: "CORRECT", Name: "DEVICE", PrimaryUserPrincipalName: "desired@example.invalid"},
 		},
@@ -148,21 +155,30 @@ func TestPlannerPreservesAndChangesAssignmentsAtEvidenceBoundary(t *testing.T) {
 	if assets["CREATED"].CheckoutUser != "created@example.invalid" || !strings.Contains(assets["CREATED"].Note, "planned user create") {
 		t.Errorf("planned-user checkout = %#v", assets["CREATED"])
 	}
-	if assets["MISSING-USER"].Checkin || assets["MISSING-USER"].CheckoutUser != "" || !strings.Contains(assets["MISSING-USER"].Note, "missing in Snipe") {
+	if assets["MISSING-USER"].Checkin || assets["MISSING-USER"].CheckoutUser != "" || !strings.Contains(assets["MISSING-USER"].Warning, "missing in Snipe") {
 		t.Errorf("missing-user preservation = %#v", assets["MISSING-USER"])
 	}
-	if assets["BLANK"].Checkin || !strings.Contains(assets["BLANK"].Note, "blank MDM") {
+	if assets["BLANK"].Checkin || !strings.Contains(assets["BLANK"].Warning, "blank MDM") {
 		t.Errorf("blank-name preservation = %#v", assets["BLANK"])
 	}
 	fieldSkip := assets["FIELD-SKIP"]
-	if fieldSkip.Checkin || fieldSkip.Patch.Name != nil || fieldSkip.Patch.ManagedBy != nil || fieldSkip.Result != planner.AssetChange {
+	if fieldSkip.Warning != "" || fieldSkip.Checkin || fieldSkip.Patch.Name != nil || fieldSkip.Patch.ManagedBy != nil || fieldSkip.Result != planner.AssetChange {
 		t.Errorf("field skip = %#v", fieldSkip)
 	}
 	if fieldSkip.Patch.StatusID == nil || *fieldSkip.Patch.StatusID != 2 {
 		t.Errorf("field skip status promotion = %v, want 2", fieldSkip.Patch.StatusID)
 	}
-	if got, want := fieldSkip.Note, "name, managed_by, assignment skipped by policy"; got != want {
-		t.Errorf("field skip note = %q, want %q", got, want)
+	if want := []config.AssetField{config.AssetFieldName, config.AssetFieldManagedBy, config.AssetFieldAssignment}; !slices.Equal(fieldSkip.SkippedFields, want) {
+		t.Errorf("asset with status promotion and skipped fields = %#v", fieldSkip)
+	}
+	fieldSkipAsset.Status, fieldSkipAsset.StatusID = "Ready", 2
+	input.Assets["FIELD-SKIP"] = fieldSkipAsset
+	replanned, err := engine.Plan(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := assetPlansBySerial(replanned.Assets)["FIELD-SKIP"]; got.Result != planner.AssetExcluded || got.HasChanges() {
+		t.Errorf("asset with only skipped fields = %#v", got)
 	}
 	if !assets["CHECKIN"].Checkin || assets["CHECKIN"].CheckoutUser != "" {
 		t.Errorf("ordinary checkin = %#v", assets["CHECKIN"])
@@ -181,6 +197,8 @@ func TestPlannerPromotesSkipsAndReconcilesAbsentAssets(t *testing.T) {
 			{ID: "blocked", SerialNumber: "FIELD-SKIP-BLOCKED", Name: "DEVICE"},
 			{ID: "archived", SerialNumber: "ARCHIVED", Name: "DEVICE"},
 			{ID: "unsupported", SerialNumber: "UNSUPPORTED", Name: "DEVICE"},
+			{ID: "no-status", SerialNumber: "NO-STATUS"},
+			{ID: "no-maker", SerialNumber: "NO-MAKER"},
 		},
 		"secondary": {},
 	}
@@ -189,6 +207,8 @@ func TestPlannerPromotesSkipsAndReconcilesAbsentAssets(t *testing.T) {
 		"FIELD-SKIP-BLOCKED": {ID: 2, SerialNumber: "FIELD-SKIP-BLOCKED", Manufacturer: "Example Computers", Status: "Repair", StatusID: 7},
 		"ARCHIVED":           {ID: 3, SerialNumber: "ARCHIVED", Manufacturer: "Example Computers", Status: "Archived", StatusID: 3, Archived: true},
 		"UNSUPPORTED":        {ID: 4, SerialNumber: "UNSUPPORTED", Manufacturer: "Other Vendor", Status: "Ready", StatusID: 2},
+		"NO-STATUS":          {ID: 6, SerialNumber: "NO-STATUS", Manufacturer: "Example Computers"},
+		"NO-MAKER":           {ID: 7, SerialNumber: "NO-MAKER", Status: "Ready", StatusID: 2},
 		"ABSENT":             {ID: 5, SerialNumber: "ABSENT", Name: "OLD", Manufacturer: "Example Computers", Status: "Repair", StatusID: 7, ManagedBy: "Primary MDM", AssignedToID: 11, AssignedToType: "user"},
 	}
 
@@ -201,13 +221,18 @@ func TestPlannerPromotesSkipsAndReconcilesAbsentAssets(t *testing.T) {
 		t.Errorf("stock promotion = %v, want status 2", got)
 	}
 	blocked := assets["FIELD-SKIP-BLOCKED"]
-	if blocked.Result != planner.AssetSkipped || blocked.HasChanges() {
+	if blocked.Result != planner.AssetExcluded || blocked.HasChanges() {
 		t.Errorf("blocked field skip = %#v", blocked)
 	}
 	if got := blocked.SkipReason; got != "Repair blocks sync" {
 		t.Errorf("blocked reason = %q", got)
 	}
-	if assets["ARCHIVED"].SkipReason != "archived" || !strings.Contains(assets["UNSUPPORTED"].SkipReason, "unsupported") {
+	for serial, warning := range map[string]string{"NO-STATUS": "missing status", "NO-MAKER": "missing manufacturer"} {
+		if got := assets[serial]; got.Result != planner.AssetSkipped || got.Warning != warning {
+			t.Errorf("%s missing data: %#v", serial, got)
+		}
+	}
+	if assets["ARCHIVED"].Result != planner.AssetExcluded || assets["ARCHIVED"].SkipReason != "archived" || assets["UNSUPPORTED"].Result != planner.AssetExcluded || !strings.Contains(assets["UNSUPPORTED"].SkipReason, "unsupported") {
 		t.Errorf("skip plans = %#v %#v", assets["ARCHIVED"], assets["UNSUPPORTED"])
 	}
 	absent := assets["ABSENT"]
@@ -317,7 +342,7 @@ target:
   connection: assets
   timezone: Australia/Melbourne
 users:
-  include_when: user.given_name != ""
+  include_when: user.given_name != "Excluded"
   location:
     cases:
       - when: '"group_a" in user.groups'

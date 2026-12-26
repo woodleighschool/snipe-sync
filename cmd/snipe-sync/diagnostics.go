@@ -17,6 +17,9 @@ import (
 // commandOutput owns stderr. Finite commands show a live region of their stages
 // in a terminal and print warnings; run writes JSON logs.
 type commandOutput struct {
+	ctx                 context.Context
+	interrupt           func()
+	progressErr         error
 	activityEnabled     bool
 	mu                  sync.Mutex
 	out                 io.Writer
@@ -29,6 +32,7 @@ type commandOutput struct {
 }
 
 func (o *commandOutput) start(cmd *cobra.Command) error {
+	o.ctx = cmd.Context()
 	o.out = cmd.ErrOrStderr()
 	o.style = newTextStyle(o.out)
 	o.daemon = cmd.Name() == "run"
@@ -78,15 +82,16 @@ func (w reportWriter) Write(data []byte) (int, error) {
 	return w.Writer.Write(data)
 }
 
-func (o *commandOutput) finish(cmd *cobra.Command, err error) {
+func (o *commandOutput) finish(cmd *cobra.Command, err error) error {
 	interrupted := cmd.Context() != nil && errors.Is(context.Cause(cmd.Context()), errInterrupted)
 	terminated := cmd.Context() != nil && errors.Is(context.Cause(cmd.Context()), errTerminated)
 	if interrupted {
 		err = errInterrupted
 	}
 	o.endProgress()
+	err = errors.Join(err, o.progressErr)
 	if o.logger == nil && err == nil {
-		return
+		return nil
 	}
 	if cmd.Name() == "run" {
 		if o.logger == nil {
@@ -97,7 +102,7 @@ func (o *commandOutput) finish(cmd *cobra.Command, err error) {
 		} else {
 			o.logger.Info("Service stopped")
 		}
-		return
+		return err
 	}
 	if err != nil {
 		style := newTextStyle(cmd.ErrOrStderr())
@@ -107,6 +112,7 @@ func (o *commandOutput) finish(cmd *cobra.Command, err error) {
 		}
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s %s\n", label, reportText(strings.Join(strings.Fields(message), " ")))
 	}
+	return err
 }
 
 // activityHandler sends stage records to the live region and prints warnings
@@ -140,12 +146,9 @@ func (h *activityHandler) Handle(ctx context.Context, record slog.Record) error 
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if a.stage || a.progress || a.status {
-		if o.activityEnabled || o.interactive {
+		if o.activityEnabled {
 			if o.progress == nil {
-				o.progress = newTerminalProgress(o.out)
-				if !o.interactive {
-					o.progress.startPlain()
-				}
+				o.progress = newTerminalProgress(o.ctx, o.out, o.interactive, o.interrupt)
 			}
 			o.progress.update(a)
 		}
@@ -189,7 +192,7 @@ func (o *commandOutput) endProgress() {
 	o.interactive = false
 	o.activityEnabled = false
 	if o.progress != nil {
-		o.progress.stop()
+		o.progressErr = o.progress.stop()
 		o.progress = nil
 	}
 }

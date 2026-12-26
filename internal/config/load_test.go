@@ -225,3 +225,30 @@ func writeConfig(t *testing.T, name, contents string) string {
 	}
 	return path
 }
+
+func TestConfigErrorsKeepSuppliedValuesPrivate(t *testing.T) {
+	const sensitive = "sensitive-fixture-value"
+	base := writeConfig(t, "base.yaml", validConfig)
+	environment := map[string]string{}
+	environment["INPUT"] = sensitive
+	for _, fragment := range []string{"version: ${INPUT}", "reconcile:\n  poll_interval: ${INPUT}"} {
+		overlay := writeConfig(t, "overlay.yaml", fragment)
+		if _, err := load([]string{base, overlay}, environment); err == nil || strings.Contains(err.Error(), "sensiti") || !strings.Contains(err.Error(), "INPUT") {
+			t.Errorf("unsafe placeholder error: %v", err)
+		}
+	}
+	environment["SNIPE_SYNC_RECONCILE_POLL_INTERVAL"] = sensitive
+	if _, err := load([]string{base}, environment); err == nil || strings.Contains(err.Error(), "sensiti") || !strings.Contains(err.Error(), "PollInterval") {
+		t.Errorf("unsafe override error: %v", err)
+	}
+}
+
+func TestLoadRejectsAmbiguousOverlay(t *testing.T) {
+	base := writeConfig(t, "base.yaml", validConfig)
+	for _, fragment := range []string{"log_level: info\nlog_level: debug", "log_level: info\n---\nlog_level: debug"} {
+		overlay := writeConfig(t, "overlay.yaml", fragment)
+		if _, err := load([]string{base, overlay}, map[string]string{}); err == nil {
+			t.Errorf("accepted ambiguous overlay: %s", fragment)
+		}
+	}
+}

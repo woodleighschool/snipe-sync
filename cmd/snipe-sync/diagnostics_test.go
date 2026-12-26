@@ -28,7 +28,7 @@ func TestFiniteDiagnosticsKeepWarningsWithoutStageLogs(t *testing.T) {
 	}})
 	command.SetArgs([]string{"probe"})
 	executed, err := command.ExecuteC()
-	output.finish(executed, err)
+	err = output.finish(executed, err)
 	if err == nil {
 		t.Fatal("probe succeeded")
 	}
@@ -67,7 +67,7 @@ func TestRunUsesJSONLogsAndConfiguredLevel(t *testing.T) {
 			}
 			command.SetArgs(args)
 			executed, err := command.ExecuteC()
-			output.finish(executed, err)
+			_ = output.finish(executed, err)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +110,7 @@ func TestRunHelpDoesNotLogShutdown(t *testing.T) {
 	command.SetErr(&diagnostics)
 	command.SetArgs([]string{"run", "--help"})
 	executed, err := command.ExecuteC()
-	output.finish(executed, err)
+	err = output.finish(executed, err)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,21 +119,13 @@ func TestRunHelpDoesNotLogShutdown(t *testing.T) {
 	}
 }
 
-func TestRemovedFlagsAndFiniteLogLevelAreRejected(t *testing.T) {
-	for _, commandName := range []string{"plan", "apply", "validate", "run"} {
-		flags := [][]string{{"--output", "json"}, {"--log-format", "json"}, {"--quiet"}, {"-q"}, {"--verbose"}, {"-v"}, {"--debug"}}
-		if commandName != "run" {
-			flags = append(flags, []string{"--log-level", "debug"})
-		}
-		for _, flag := range flags {
-			command, _ := newRootCommand()
-			command.SetOut(io.Discard)
-			command.SetErr(io.Discard)
-			command.SetArgs(append([]string{commandName}, flag...))
-			if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "unknown") {
-				t.Errorf("%s %v: error = %v", commandName, flag, err)
-			}
-		}
+func TestRunRejectsInvalidLevelBeforeStarting(t *testing.T) {
+	command, _ := newRootCommand()
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{"run", "--log-level", "trace"})
+	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "invalid log level") {
+		t.Fatalf("unexpected run error: %v", err)
 	}
 }
 
@@ -144,7 +136,7 @@ func TestEarlyJSONFailureDoesNotFabricateReport(t *testing.T) {
 	command.SetErr(&diagnostics)
 	command.SetArgs([]string{"plan", "--config", "missing.yaml", "--json"})
 	executed, err := command.ExecuteC()
-	output.finish(executed, err)
+	err = output.finish(executed, err)
 	if err == nil {
 		t.Fatal("expected failure")
 	}
@@ -184,7 +176,6 @@ func TestDurableStdoutPermanentlyStopsProgress(t *testing.T) {
 	if err := output.start(command); err != nil {
 		t.Fatal(err)
 	}
-	output.interactive = true
 	output.logger.Info("Reading inventory", "stage", true)
 	if output.progress == nil {
 		t.Fatal("test did not begin progress")
@@ -209,7 +200,7 @@ func TestCancellationIsNotAutomaticallyAnInterrupt(t *testing.T) {
 		if interrupted {
 			cancel(errInterrupted)
 		}
-		output.finish(cmd, context.Canceled)
+		_ = output.finish(cmd, context.Canceled)
 		if strings.Contains(logs.String(), "– Interrupted.") != interrupted {
 			t.Fatalf("interrupted=%v: %s", interrupted, logs.String())
 		}

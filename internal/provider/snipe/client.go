@@ -22,7 +22,6 @@ import (
 const (
 	defaultHTTPTimeout = 30 * time.Second
 	pageSize           = 200
-	maxErrorBodyBytes  = 4 << 10
 )
 
 // Config contains one Snipe-IT API connection.
@@ -47,8 +46,8 @@ func NewClient(config Config) (*Client, error) {
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
 		return nil, fmt.Errorf("snipe URL: must use HTTP or HTTPS")
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, fmt.Errorf("snipe URL: must not contain a query or fragment")
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("snipe URL: must not contain credentials, a query or a fragment")
 	}
 	if strings.TrimSpace(config.APIKey) == "" {
 		return nil, fmt.Errorf("snipe API key is required")
@@ -93,6 +92,10 @@ func (c *Client) request(
 	if err != nil {
 		return nil, fmt.Errorf("call Snipe API: %w", err)
 	}
+	if !slices.Contains(successCodes, response.StatusCode) {
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("snipe API returned HTTP %d", response.StatusCode)
+	}
 	responseBody, readErr := io.ReadAll(response.Body)
 	closeErr := response.Body.Close()
 	if readErr != nil {
@@ -101,24 +104,24 @@ func (c *Client) request(
 	if closeErr != nil {
 		return nil, fmt.Errorf("close Snipe response: %w", closeErr)
 	}
-	if slices.Contains(successCodes, response.StatusCode) {
-		return responseBody, nil
-	}
-	return nil, newHTTPError(response.StatusCode, responseBody)
+	return responseBody, nil
 }
 
-func (c *Client) getAll(ctx context.Context, path string, extra url.Values) ([]json.RawMessage, error) {
+func (c *Client) getAll(ctx context.Context, path string, filters url.Values) ([]json.RawMessage, error) {
+	query := make(url.Values, len(filters)+5)
+	for key, values := range filters {
+		query[key] = append([]string(nil), values...)
+	}
+	query.Set("deleted", "false")
+	query.Set("limit", strconv.Itoa(pageSize))
+	query.Set("sort", "id")
+	query.Set("order", "asc")
+
 	rows := make([]json.RawMessage, 0)
 	expectedTotal := -1
-	for offset := 0; ; {
-		query := url.Values{
-			"deleted": {"false"},
-			"limit":   {strconv.Itoa(pageSize)},
-			"offset":  {strconv.Itoa(offset)},
-		}
-		for key, values := range extra {
-			query[key] = append([]string(nil), values...)
-		}
+	var lastID int64
+	for {
+		query.Set("offset", strconv.Itoa(len(rows)))
 		body, err := c.request(ctx, http.MethodGet, path, query, nil, http.StatusOK)
 		if err != nil {
 			return nil, err
@@ -149,16 +152,27 @@ func (c *Client) getAll(ctx context.Context, path string, extra url.Values) ([]j
 			}
 			break
 		}
+		for _, row := range pageRows {
+			var record struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal(row, &record); err != nil {
+				return nil, fmt.Errorf("decode Snipe %s ID: %w", path, err)
+			}
+			if record.ID <= lastID {
+				return nil, fmt.Errorf("snipe %s pagination returned ID %d after %d; expected increasing IDs", path, record.ID, lastID)
+			}
+			lastID = record.ID
+		}
 		rows = append(rows, pageRows...)
-		offset += len(pageRows)
-		if offset == total {
+		if len(rows) == total {
 			break
 		}
 	}
 	return rows, nil
 }
 
-func (c *Client) write(ctx context.Context, method, path string, payload any, label string) ([]byte, error) {
+func (c *Client) write(ctx context.Context, method, path string, payload map[string]any, label string) ([]byte, error) {
 	body, err := c.request(ctx, method, path, nil, payload, http.StatusOK, http.StatusCreated)
 	if err != nil {
 		return nil, err
@@ -171,7 +185,21 @@ func (c *Client) write(ctx context.Context, method, path string, payload any, la
 		return nil, fmt.Errorf("decode %s response: %w", label, err)
 	}
 	if response.Status != "success" {
-		return nil, fmt.Errorf("%s failed: %s", label, strings.TrimSpace(string(response.Messages)))
+		// Validation messages can echo credentials, including generated passwords.
+		var messages map[string]json.RawMessage
+		if json.Unmarshal(response.Messages, &messages) == nil {
+			var fields []string
+			for field := range payload {
+				if _, ok := messages[field]; ok {
+					fields = append(fields, field)
+				}
+			}
+			if len(fields) != 0 {
+				slices.Sort(fields)
+				return nil, fmt.Errorf("%s rejected fields: %s", label, strings.Join(fields, ", "))
+			}
+		}
+		return nil, fmt.Errorf("%s failed: Snipe did not confirm success", label)
 	}
 	return body, nil
 }
@@ -231,7 +259,7 @@ func (c *Client) PatchAsset(ctx context.Context, assetID int64, patch domain.Ass
 
 // CheckinAsset checks in one assigned Snipe asset.
 func (c *Client) CheckinAsset(ctx context.Context, assetID int64) error {
-	_, err := c.write(ctx, http.MethodPost, "hardware/"+strconv.FormatInt(assetID, 10)+"/checkin", map[string]string{
+	_, err := c.write(ctx, http.MethodPost, "hardware/"+strconv.FormatInt(assetID, 10)+"/checkin", map[string]any{
 		"note": "Auto-checkin by SnipeSync",
 	}, "asset checkin")
 	return err
@@ -275,25 +303,6 @@ func userPayload(patch domain.UserPatch) map[string]any {
 		payload["location_id"] = *patch.LocationID
 	}
 	return payload
-}
-
-type httpError struct {
-	status int
-	body   string
-}
-
-func (e *httpError) Error() string {
-	if e.body == "" {
-		return fmt.Sprintf("Snipe API returned HTTP %d", e.status)
-	}
-	return fmt.Sprintf("Snipe API returned HTTP %d: %s", e.status, e.body)
-}
-
-func newHTTPError(status int, body []byte) error {
-	if len(body) > maxErrorBodyBytes {
-		body = body[:maxErrorBodyBytes]
-	}
-	return &httpError{status: status, body: strings.TrimSpace(string(body))}
 }
 
 func decodeStartDate(raw json.RawMessage) string {

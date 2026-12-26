@@ -13,22 +13,23 @@ import (
 	"github.com/woodleighschool/snipe-sync/internal/domain"
 )
 
-// NamedID is one human-readable Snipe metadata value.
-type NamedID struct {
-	ID       int64
-	Archived bool
-}
-
-// Catalog resolves case-insensitive human-readable Snipe metadata names.
+// Catalog holds the Snipe metadata rows in ID order.
 type Catalog struct {
-	values map[string][]NamedID
+	rows []catalogEntry
 }
 
-// Entries returns a copy of the case-normalized metadata index.
-func (c Catalog) Entries() map[string][]NamedID {
-	entries := make(map[string][]NamedID, len(c.values))
-	for name, values := range c.values {
-		entries[name] = append([]NamedID(nil), values...)
+type catalogEntry struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// Entries indexes the metadata by case-insensitive name.
+func (c Catalog) Entries() map[string][]int64 {
+	entries := make(map[string][]int64, len(c.rows))
+	for _, row := range c.rows {
+		name := strings.ToLower(row.Name)
+		entries[name] = append(entries[name], row.ID)
 	}
 	return entries
 }
@@ -67,22 +68,22 @@ func (c *Client) Snapshot(ctx context.Context, managedByLabel string) (*Snapshot
 	})
 	group.Go(func() error {
 		var err error
-		departments, err = c.listCatalog(groupCtx, "departments", false)
+		departments, err = c.listCatalog(groupCtx, "departments")
 		return err
 	})
 	group.Go(func() error {
 		var err error
-		locations, err = c.listCatalog(groupCtx, "locations", false)
+		locations, err = c.listCatalog(groupCtx, "locations")
 		return err
 	})
 	group.Go(func() error {
 		var err error
-		statuses, err = c.listCatalog(groupCtx, "statuslabels", true)
+		statuses, err = c.listCatalog(groupCtx, "statuslabels")
 		return err
 	})
 	group.Go(func() error {
 		var err error
-		manufacturers, err = c.listCatalog(groupCtx, "manufacturers", false)
+		manufacturers, err = c.listCatalog(groupCtx, "manufacturers")
 		return err
 	})
 	group.Go(func() error {
@@ -158,33 +159,29 @@ func (c *Client) listUsers(ctx context.Context) (map[string]domain.TargetUser, e
 	return users, nil
 }
 
-func (c *Client) listCatalog(ctx context.Context, path string, statuses bool) (Catalog, error) {
+func (c *Client) listCatalog(ctx context.Context, path string) (Catalog, error) {
 	rows, err := c.getAll(ctx, path, nil)
 	if err != nil {
 		return Catalog{}, fmt.Errorf("list Snipe %s: %w", path, err)
 	}
-	catalog := Catalog{values: make(map[string][]NamedID, len(rows))}
-	for _, row := range rows {
-		var raw struct {
-			ID         int64  `json:"id"`
-			Name       string `json:"name"`
-			Type       string `json:"type"`
-			StatusType string `json:"status_type"`
-			StatusMeta string `json:"status_meta"`
-		}
-		if err := json.Unmarshal(row, &raw); err != nil {
+	catalog := Catalog{rows: make([]catalogEntry, len(rows))}
+	for i, row := range rows {
+		entry := &catalog.rows[i]
+		if err := json.Unmarshal(row, entry); err != nil {
 			return Catalog{}, fmt.Errorf("decode Snipe %s: %w", path, err)
 		}
-		name := strings.TrimSpace(raw.Name)
-		if raw.ID <= 0 || name == "" {
-			continue
+		entry.Name = strings.TrimSpace(entry.Name)
+		if path == "statuslabels" {
+			entry.Type = strings.ToLower(strings.TrimSpace(entry.Type))
+			switch entry.Type {
+			case "deployable", "undeployable", "pending", "archived":
+			default:
+				return Catalog{}, fmt.Errorf("unknown Snipe status classification for label %d", entry.ID)
+			}
 		}
-		archived := false
-		if statuses {
-			archived = strings.EqualFold(raw.Type, "archived") || strings.EqualFold(raw.StatusType, "archived") || strings.EqualFold(raw.StatusMeta, "archived")
+		if entry.Name == "" {
+			return Catalog{}, fmt.Errorf("incomplete Snipe %s entry %d", path, entry.ID)
 		}
-		key := strings.ToLower(name)
-		catalog.values[key] = append(catalog.values[key], NamedID{ID: raw.ID, Archived: archived})
 	}
 	return catalog, nil
 }
@@ -220,40 +217,32 @@ func (c *Client) findCustomField(ctx context.Context, label string) (CustomField
 }
 
 func (c *Client) listAssets(ctx context.Context, statuses Catalog, managedByLabel string) (map[string]domain.Asset, error) {
-	rows, err := c.getAll(ctx, "hardware", nil)
-	if err != nil {
-		return nil, fmt.Errorf("list Snipe assets: %w", err)
-	}
-	for _, entries := range statuses.values {
-		for _, status := range entries {
-			if !status.Archived {
+	assets := make(map[string]domain.Asset)
+	// An unfiltered request can omit archived hardware. The status label
+	// owns the classification even when a hardware row carries just its ID.
+	for _, status := range statuses.rows {
+		rows, err := c.getAll(ctx, "hardware", url.Values{"status_id": {strconv.FormatInt(status.ID, 10)}})
+		if err != nil {
+			return nil, fmt.Errorf("list Snipe assets with status %d: %w", status.ID, err)
+		}
+		for _, row := range rows {
+			asset, err := decodeAsset(row, managedByLabel)
+			if err != nil {
+				return nil, err
+			}
+			if asset.StatusID != status.ID {
+				return nil, fmt.Errorf("snipe asset %d has status %d in results for status %d", asset.ID, asset.StatusID, status.ID)
+			}
+			if asset.SerialNumber == "" {
 				continue
 			}
-			archivedRows, archivedErr := c.getAll(ctx, "hardware", url.Values{"status": {strconv.FormatInt(status.ID, 10)}})
-			if archivedErr != nil {
-				return nil, fmt.Errorf("list archived Snipe assets: %w", archivedErr)
+			if _, duplicate := assets[asset.SerialNumber]; duplicate {
+				return nil, fmt.Errorf("snipe asset serial %q is duplicated", asset.SerialNumber)
 			}
-			rows = append(rows, archivedRows...)
+			asset.Status = status.Name
+			asset.Archived = status.Type == "archived"
+			assets[asset.SerialNumber] = asset
 		}
-	}
-	assets := make(map[string]domain.Asset, len(rows))
-	seenIDs := make(map[int64]struct{}, len(rows))
-	for _, row := range rows {
-		asset, decodeErr := decodeAsset(row, managedByLabel)
-		if decodeErr != nil {
-			return nil, decodeErr
-		}
-		if asset.SerialNumber == "" {
-			continue
-		}
-		if _, duplicatePageRow := seenIDs[asset.ID]; duplicatePageRow {
-			continue
-		}
-		seenIDs[asset.ID] = struct{}{}
-		if _, duplicateSerial := assets[asset.SerialNumber]; duplicateSerial {
-			return nil, fmt.Errorf("snipe asset serial %q is duplicated", asset.SerialNumber)
-		}
-		assets[asset.SerialNumber] = asset
 	}
 	return assets, nil
 }
@@ -269,11 +258,8 @@ func decodeAsset(row json.RawMessage, managedByLabel string) (domain.Asset, erro
 			Type  string `json:"type"`
 			Email string `json:"email"`
 		} `json:"assigned_to"`
-		StatusLabel *struct {
-			ID         int64  `json:"id"`
-			Name       string `json:"name"`
-			StatusMeta string `json:"status_meta"`
-			Type       string `json:"type"`
+		StatusLabel struct {
+			ID int64 `json:"id"`
 		} `json:"status_label"`
 		Manufacturer *struct {
 			Name string `json:"name"`
@@ -297,11 +283,7 @@ func decodeAsset(row json.RawMessage, managedByLabel string) (domain.Asset, erro
 		asset.AssignedToType = strings.ToLower(strings.TrimSpace(raw.AssignedTo.Type))
 		asset.AssignedEmail = strings.ToLower(strings.TrimSpace(raw.AssignedTo.Email))
 	}
-	if raw.StatusLabel != nil {
-		asset.StatusID = raw.StatusLabel.ID
-		asset.Status = strings.TrimSpace(raw.StatusLabel.Name)
-		asset.Archived = strings.EqualFold(raw.StatusLabel.StatusMeta, "archived") || strings.EqualFold(raw.StatusLabel.Type, "archived")
-	}
+	asset.StatusID = raw.StatusLabel.ID
 	if raw.Manufacturer != nil {
 		asset.Manufacturer = strings.TrimSpace(raw.Manufacturer.Name)
 	}

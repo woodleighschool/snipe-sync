@@ -34,6 +34,23 @@ func (s textStyle) paint(text string, attributes ...color.Attribute) string {
 	return style.Sprint(text)
 }
 
-func (s textStyle) heading(text string) string {
-	return s.paint("➤ "+text, color.Bold, color.FgHiMagenta)
+func (s textStyle) heading(subject, status string) string {
+	return s.marker(status) + " " + s.paint(subject+":", color.Bold)
+}
+
+func (s textStyle) marker(status string) string {
+	switch status {
+	case "applied", "complete":
+		return s.paint("✓", color.FgHiGreen)
+	case "failed", "partial":
+		return s.paint("✗", color.FgHiRed)
+	case "warning":
+		return s.paint("!", color.FgHiYellow)
+	case "planned":
+		return s.paint("→", color.FgHiYellow)
+	case "blocked", "not_attempted":
+		return s.paint("–", color.FgHiYellow)
+	default:
+		return s.paint("–", color.Faint)
+	}
 }

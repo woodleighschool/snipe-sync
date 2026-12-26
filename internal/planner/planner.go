@@ -136,10 +136,16 @@ func (p *Planner) Plan(input Input) (Plan, error) {
 }
 
 func (p *Planner) planUsers(users []domain.User, targetUsers map[string]domain.TargetUser) ([]UserPlan, []string, error) {
+	present := make(map[string]struct{}, len(users))
 	eligible := make([]domain.User, 0, len(users))
 	for _, user := range users {
 		user.UserPrincipalName = normalizeEmail(user.UserPrincipalName)
-		if !user.Present || !p.internalEmail(user.UserPrincipalName) || strings.Contains(user.UserPrincipalName, "#ext#") || strings.TrimSpace(user.GivenName) == "" {
+		if !user.Present {
+			continue
+		}
+		// Exclusion and incomplete profiles are not evidence of deletion.
+		present[user.UserPrincipalName] = struct{}{}
+		if !p.internalEmail(user.UserPrincipalName) || strings.Contains(user.UserPrincipalName, "#ext#") || strings.TrimSpace(user.GivenName) == "" {
 			continue
 		}
 		included, err := p.userInclude.Eval(expression.Input{User: &user})
@@ -155,10 +161,8 @@ func (p *Planner) planUsers(users []domain.User, targetUsers map[string]domain.T
 	})
 	plans := make([]UserPlan, 0, len(eligible))
 	warnings := make([]string, 0)
-	present := make(map[string]struct{}, len(eligible))
 	for index := range eligible {
 		user := &eligible[index]
-		present[user.UserPrincipalName] = struct{}{}
 		departmentID, departmentKnown := resolveOptional(p.departments, user.Department)
 		if user.Department != "" && !departmentKnown {
 			warnings = append(warnings, fmt.Sprintf("Snipe department %q for %s was not found or is ambiguous; department preserved", user.Department, user.UserPrincipalName))
@@ -267,7 +271,7 @@ func (p *Planner) planAssets(
 		device := devices[serial]
 		asset, exists := assets[serial]
 		if !exists {
-			plans = append(plans, skippedDevice(device, p.sources[device.Source].managedBy, "missing in Snipe"))
+			plans = append(plans, missingAsset(device, p.sources[device.Source].managedBy))
 			continue
 		}
 		plan, err := p.planPresentAsset(device, asset, targetUsers, usersByID, plannedCreates)
@@ -323,21 +327,26 @@ func (p *Planner) planPresentAsset(
 	plannedCreates map[string]struct{},
 ) (AssetPlan, error) {
 	if asset.Archived {
-		return skippedAsset(device, asset, usersByID, "archived"), nil
+		return excludedAsset(device, asset, usersByID, "archived"), nil
+	}
+	if strings.TrimSpace(asset.Manufacturer) == "" {
+		plan := baseAssetPlan(device, asset, usersByID)
+		plan.Result, plan.Warning = AssetSkipped, "missing manufacturer"
+		return plan, nil
 	}
 	if !p.supportedManufacturer(asset.Manufacturer) {
-		return skippedAsset(device, asset, usersByID, "unsupported manufacturer "+asset.Manufacturer), nil
+		return excludedAsset(device, asset, usersByID, "unsupported manufacturer "+asset.Manufacturer), nil
 	}
 	plan := baseAssetPlan(device, asset, usersByID)
 	if _, writable := p.writableStatuses[asset.StatusID]; !writable {
 		targetStatusID, promote := p.promoteStatuses[asset.StatusID]
 		if !promote {
-			reason := strings.TrimSpace(asset.Status) + " blocks sync"
 			if asset.StatusID == 0 {
-				reason = "missing status"
+				plan.Result, plan.Warning = AssetSkipped, "missing status"
+			} else {
+				plan.Result = AssetExcluded
+				plan.SkipReason = strings.TrimSpace(asset.Status) + " blocks sync"
 			}
-			plan.Result = AssetSkipped
-			plan.SkipReason = reason
 			return plan, nil
 		}
 		plan.Patch.StatusID = &targetStatusID
@@ -360,7 +369,7 @@ func (p *Planner) planPresentAsset(
 		target, targetExists := targetUsers[desiredUser]
 		_, createPlanned := plannedCreates[desiredUser]
 		if !targetExists && !createPlanned {
-			plan.Note = fmt.Sprintf("primary user %s is missing in Snipe; checkout preserved", desiredUser)
+			plan.Warning = fmt.Sprintf("primary user %s is missing in Snipe; checkout preserved", desiredUser)
 		} else if !assignedToUser(asset, desiredUser, target) {
 			plan.Checkin = asset.AssignedToID != 0
 			plan.CheckoutUser = desiredUser
@@ -373,7 +382,7 @@ func (p *Planner) planPresentAsset(
 	} else if asset.AssignedToID != 0 {
 		switch device.Name {
 		case "":
-			plan.Note = "blank MDM name and primary user; checkout preserved"
+			plan.Warning = "blank MDM name and primary user; checkout preserved"
 		default:
 			plan.Checkin = true
 			plan.DesiredAssignment = ""
@@ -384,17 +393,13 @@ func (p *Planner) planPresentAsset(
 		return AssetPlan{}, err
 	}
 	if assignmentNote != "" && (plan.Checkin || plan.CheckoutUser != "") {
-		plan.Note = appendPlanNote(plan.Note, assignmentNote)
+		plan.Note = assignmentNote
 	}
-	if len(skippedFields) != 0 {
-		names := make([]string, 0, len(skippedFields))
-		for _, field := range skippedFields {
-			names = append(names, string(field))
-		}
-		plan.Note = appendPlanNote(plan.Note, strings.Join(names, ", ")+" skipped by policy")
-	}
+	plan.SkippedFields = skippedFields
 	if plan.HasChanges() {
 		plan.Result = AssetChange
+	} else if len(skippedFields) > 0 {
+		plan.Result = AssetExcluded
 	}
 	return plan, nil
 }
@@ -424,7 +429,9 @@ func (p *Planner) applyAssetFieldSkips(plan *AssetPlan, device domain.Device, as
 		plan.DesiredManagedBy = plan.CurrentManagedBy
 		skipped = append(skipped, config.AssetFieldManagedBy)
 	}
-	if _, ok := matches[config.AssetFieldAssignment]; ok && (plan.Checkin || plan.CheckoutUser != "") {
+	if _, ok := matches[config.AssetFieldAssignment]; ok && (plan.Checkin || plan.CheckoutUser != "" || plan.Warning != "") {
+		// Missing assignment data only needs attention when policy manages assignment.
+		plan.Warning = ""
 		plan.Checkin = false
 		plan.CheckoutUser = ""
 		plan.CheckoutAt = time.Time{}
@@ -432,13 +439,6 @@ func (p *Planner) applyAssetFieldSkips(plan *AssetPlan, device domain.Device, as
 		skipped = append(skipped, config.AssetFieldAssignment)
 	}
 	return skipped, nil
-}
-
-func appendPlanNote(current, note string) string {
-	if current == "" {
-		return note
-	}
-	return current + "; " + note
 }
 
 func (p *Planner) internalEmail(email string) bool {
@@ -552,18 +552,18 @@ func baseAssetPlan(device domain.Device, asset domain.Asset, usersByID map[int64
 	}
 }
 
-func skippedDevice(device domain.Device, managedBy, reason string) AssetPlan {
+func missingAsset(device domain.Device, managedBy string) AssetPlan {
 	return AssetPlan{
 		Source: device.Source, Namespace: device.Namespace, DeviceID: device.ID,
 		SerialNumber: device.SerialNumber, DesiredName: device.Name,
 		DesiredAssignment: device.PrimaryUserPrincipalName,
-		DesiredManagedBy:  managedBy, Result: AssetSkipped, SkipReason: reason,
+		DesiredManagedBy:  managedBy, Result: AssetSkipped, Warning: "missing in Snipe",
 	}
 }
 
-func skippedAsset(device domain.Device, asset domain.Asset, usersByID map[int64]domain.TargetUser, reason string) AssetPlan {
+func excludedAsset(device domain.Device, asset domain.Asset, usersByID map[int64]domain.TargetUser, reason string) AssetPlan {
 	plan := baseAssetPlan(device, asset, usersByID)
-	plan.Result = AssetSkipped
+	plan.Result = AssetExcluded
 	plan.SkipReason = reason
 	return plan
 }

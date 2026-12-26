@@ -143,7 +143,7 @@ func (c *Client) ListEntraGroupUserIDs(ctx context.Context, groupID string) ([]s
 			},
 		})
 	if err != nil {
-		return nil, fmt.Errorf("list transitive users for Entra group %s: %w", groupID, err)
+		return nil, fmt.Errorf("list transitive users for Entra group %s: %w", groupID, requestError{err})
 	}
 	if page == nil {
 		return nil, fmt.Errorf("list transitive users for Entra group %s: Graph returned no response", groupID)
@@ -178,7 +178,7 @@ func (c *Client) ListEntraGroupUserIDs(ctx context.Context, groupID string) ([]s
 		page, err = graphgroups.NewItemTransitiveMembersGraphUserRequestBuilder(*nextLink, c.graph.GetAdapter()).Get(ctx,
 			&graphgroups.ItemTransitiveMembersGraphUserRequestBuilderGetRequestConfiguration{Headers: headers})
 		if err != nil {
-			return nil, fmt.Errorf("page transitive users for Entra group %s: %w", groupID, err)
+			return nil, fmt.Errorf("page transitive users for Entra group %s: %w", groupID, requestError{err})
 		}
 		if page == nil {
 			return nil, fmt.Errorf("page transitive users for Entra group %s: Graph returned no response", groupID)
@@ -194,11 +194,10 @@ func (c *Client) ListEntraGroupUserIDs(ctx context.Context, groupID string) ([]s
 }
 
 func classifyDeltaError(err error) error {
-	var apiError interface{ GetStatusCode() int }
-	if errors.As(err, &apiError) && apiError.GetStatusCode() == http.StatusGone {
-		return fmt.Errorf("%w: %w", ErrDeltaExpired, err)
+	if status, ok := statusCode(err); ok && status == http.StatusGone {
+		return ErrDeltaExpired
 	}
-	return fmt.Errorf("list Entra user delta: %w", err)
+	return fmt.Errorf("list Entra user delta: %w", requestError{err})
 }
 
 func normalizeEmail(value string) string {

@@ -79,6 +79,37 @@ type AssetResult struct {
 	Checkout     *OperationResult `json:"checkout,omitempty"`
 }
 
+// Status summarizes only the requested writes. A later failure or interruption
+// leaves an earlier successful write visible as a partial outcome.
+func (r AssetResult) Status() string {
+	applied, incomplete := false, false
+	status := "not_attempted"
+	for _, operation := range []*OperationResult{r.Patch, r.Checkin, r.Checkout} {
+		if operation == nil {
+			continue
+		}
+		switch operation.Status {
+		case "applied":
+			applied = true
+			continue
+		case "failed":
+			status = "failed"
+		case "blocked":
+			if status != "failed" {
+				status = "blocked"
+			}
+		}
+		incomplete = true
+	}
+	if applied {
+		if incomplete {
+			return "partial"
+		}
+		return "applied"
+	}
+	return status
+}
+
 // Result combines a complete plan with the outcome of applying it.
 type Result struct {
 	Plan  *planner.Plan `json:"plan,omitempty"`

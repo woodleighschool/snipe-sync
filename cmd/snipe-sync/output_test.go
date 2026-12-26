@@ -10,28 +10,12 @@ import (
 	"testing"
 
 	"github.com/woodleighschool/snipe-sync/internal/app"
+	"github.com/woodleighschool/snipe-sync/internal/config"
 	"github.com/woodleighschool/snipe-sync/internal/domain"
 	"github.com/woodleighschool/snipe-sync/internal/planner"
 )
 
-func TestWriteJSONPlanProducesOneCompleteObject(t *testing.T) {
-	plan := outputFixture()
-	for _, all := range []bool{false, true} {
-		var output bytes.Buffer
-		if err := writeReport(&output, true, all, app.Result{Plan: &plan}, nil); err != nil {
-			t.Fatal(err)
-		}
-		var decoded reconciliationReport
-		if err := json.Unmarshal(output.Bytes(), &decoded); err != nil {
-			t.Fatal(err)
-		}
-		if len(decoded.Plan.Users) != 1 || len(decoded.Plan.Assets) != 4 {
-			t.Errorf("all %t: decoded plan = %#v", all, decoded)
-		}
-	}
-}
-
-func TestWriteHumanPlanShowsChangesAndSkippedAssets(t *testing.T) {
+func TestHumanPlanShowsChangesAndMissingData(t *testing.T) {
 	var output bytes.Buffer
 	plan := outputFixture()
 	if err := writeReport(&output, false, false, app.Result{Plan: &plan}, nil); err != nil {
@@ -39,42 +23,29 @@ func TestWriteHumanPlanShowsChangesAndSkippedAssets(t *testing.T) {
 	}
 	text := output.String()
 	for _, want := range []string{
-		"Users: 1 total; 1 create, 0 update, 0 move department, 0 unchanged",
-		"User new@example.invalid: create", "Asset SERIAL-1 (primary): change",
-		`name: "OLD" → "NEW"`, `assignment: "old@example.invalid" → ""`, "patch: planned", "checkin: planned", "checkout: planned",
-		"Reason: missing in Snipe",
-		"SERIAL-4", "Note: primary user unresolved; checkout preserved",
-		"Assets: 4 total; 1 change, 2 unchanged, 1 skipped",
+		"User new@example.invalid: create", "Asset SERIAL-1 (primary): planned",
+		`name: "OLD" → "NEW"`, `assignment: "old@example.invalid" → "new@example.invalid"`,
+		"skipped for missing data (missing in Snipe)", "unchanged (primary user unresolved", "1 unchanged, 1 skipped by policy, 1 skipped for missing data",
+		"Plan: 1 user, 4 assets", "2 warnings",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("human plan missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "SERIAL-3") {
-		t.Errorf("human plan contains unchanged asset:\n%s", text)
+	if strings.Count(text, "assignment:") != 1 || strings.Contains(text, "SERIAL-3") || strings.Contains(text, "Fields skipped") {
+		t.Errorf("human plan contains policy details:\n%s", text)
 	}
-	if strings.Contains(text, "\t") {
-		t.Errorf("human plan contains tabs: %q", text)
-	}
-}
-
-func TestWriteHumanPlanAllIncludesUnchangedAssets(t *testing.T) {
-	var output bytes.Buffer
-	plan := outputFixture()
+	output.Reset()
 	if err := writeReport(&output, false, true, app.Result{Plan: &plan}, nil); err != nil {
 		t.Fatal(err)
 	}
-	text := output.String()
-	for _, want := range []string{"SERIAL-3", "unchanged", "Assets: 4 total; 1 change, 2 unchanged, 1 skipped"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("complete human plan missing %q:\n%s", want, text)
-		}
+	if !strings.Contains(output.String(), "checkin:") || !strings.Contains(output.String(), "checkout:") || strings.Count(output.String(), "assignment:") != 2 {
+		t.Errorf("verbose write sequence: %s", output.String())
 	}
 }
 
 func outputFixture() planner.Plan {
 	name := "NEW"
-	managedBy := "Primary MDM"
 	return planner.Plan{
 		Users: []planner.UserPlan{{Email: "new@example.invalid", Action: planner.UserCreate}},
 		Assets: []planner.AssetPlan{
@@ -83,17 +54,17 @@ func outputFixture() planner.Plan {
 				CurrentAssignment: "old@example.invalid", DesiredAssignment: "new@example.invalid",
 				CurrentManagedBy: "Legacy", DesiredManagedBy: "Primary MDM",
 				CurrentStatus: "Ready", DesiredStatus: "Ready",
-				Patch: domain.AssetPatch{Name: &name, ManagedBy: &managedBy}, Checkin: true,
+				Patch: domain.AssetPatch{Name: &name}, SkippedFields: []config.AssetField{config.AssetFieldManagedBy}, Checkin: true,
 				CheckoutUser: "new@example.invalid", Result: planner.AssetChange,
 			},
-			{Source: "secondary", SerialNumber: "SERIAL-2", Result: planner.AssetSkipped, SkipReason: "missing in Snipe"},
-			{Source: "primary", SerialNumber: "SERIAL-3", CurrentName: "CURRENT", DesiredName: "CURRENT", Result: planner.AssetUnchanged},
-			{Source: "primary", SerialNumber: "SERIAL-4", CurrentName: "CURRENT", DesiredName: "CURRENT", Result: planner.AssetUnchanged, Note: "primary user unresolved; checkout preserved"},
+			{Source: "secondary", SerialNumber: "SERIAL-2", Result: planner.AssetSkipped, Warning: "missing in Snipe"},
+			{Source: "primary", SerialNumber: "SERIAL-3", Result: planner.AssetExcluded, SkippedFields: []config.AssetField{config.AssetFieldName}},
+			{Source: "primary", SerialNumber: "SERIAL-4", CurrentName: "CURRENT", DesiredName: "CURRENT", Result: planner.AssetUnchanged, Warning: "primary user unresolved; checkout preserved"},
 		},
 	}
 }
 
-func TestReportsUseIdenticalSelectionAndWholeRunTotals(t *testing.T) {
+func TestJSONAndTotalsRetainItemsOmittedFromHumanReport(t *testing.T) {
 	plan := outputFixture()
 	plan.Users = append(plan.Users, planner.UserPlan{Email: "unchanged@example.invalid", Action: planner.UserNoop})
 	for _, all := range []bool{false, true} {
@@ -108,13 +79,13 @@ func TestReportsUseIdenticalSelectionAndWholeRunTotals(t *testing.T) {
 		if err := json.Unmarshal(machine.Bytes(), &report); err != nil {
 			t.Fatal(err)
 		}
-		if report.Totals.Users != 2 || report.Totals.Assets != 4 || report.Totals.UserActions[planner.UserNoop] != 1 || report.Totals.AssetResults[planner.AssetUnchanged] != 2 {
+		if report.Totals.Users != 2 || report.Totals.Assets != 4 || report.Totals.UserActions[planner.UserNoop] != 1 || report.Totals.AssetResults[planner.AssetUnchanged] != 1 || report.Totals.AssetResults[planner.AssetExcluded] != 1 || report.Totals.Warnings != 2 {
 			t.Fatalf("filtered totals = %#v", report.Totals)
 		}
 		if strings.Contains(human.String(), "unchanged@example.invalid") != all || len(report.Plan.Users) != 2 {
 			t.Fatalf("user selection differs: %s / %s", &human, &machine)
 		}
-		if strings.Contains(human.String(), "SERIAL-3") != all || len(report.Plan.Assets) != 4 {
+		if strings.Contains(human.String(), "SERIAL-3") != all || strings.Contains(human.String(), "Fields skipped by policy: managed_by") != all || len(report.Plan.Assets) != 4 || len(report.Plan.Assets[2].SkippedFields) != 1 {
 			t.Fatalf("asset selection differs: %s / %s", &human, &machine)
 		}
 	}
@@ -150,7 +121,7 @@ func TestReportShowsPartialWritesAndSafeUserDiffs(t *testing.T) {
 			}
 			continue
 		}
-		for _, want := range []string{"move department (absent from source)", `department_id: 5 → 17`, `given_name: "Old" → "New\n\x1b[31mé"`, "patch: applied", "checkin: applied", "checkout: failed (request rejected)", "patch: not attempted", "! Enrichment unavailable"} {
+		for _, want := range []string{"move department (absent from source)", `department_id: 5 → 17`, `given_name: "Old" → "New\n\x1b[31mé"`, "patch: applied", "checkin: applied", "checkout: failed (request rejected)", "not attempted", "Warning: Enrichment unavailable", "SERIAL-1 (primary): partially applied", "Assets: 1 partially applied"} {
 			if !strings.Contains(output.String(), want) {
 				t.Errorf("report missing %q: %s", want, &output)
 			}
@@ -173,7 +144,7 @@ func TestCreatedUsersShowInitialValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`given_name: "New"`, `email: "new@example.invalid"`, "department_id: 17"} {
-		if !strings.Contains(output.String(), "\n    "+want+"\n") {
+		if !strings.Contains(output.String(), "\n  "+want+"\n") {
 			t.Errorf("missing initial value %q: %s", want, &output)
 		}
 	}

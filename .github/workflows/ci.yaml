@@ -39,14 +39,14 @@ jobs:
         with:
           install_args: --locked go golangci-lint go:golang.org/x/vuln/cmd/govulncheck arbitre
 
-      - name: Resolve Go cache
+      - name: Go Cache Paths
         id: go-cache
         run: |
           echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
           echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
           echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Go modules and build
+      - name: Cache Go
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -55,24 +55,24 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-go-${{ steps.go-cache.outputs.version }}-${{ hashFiles('go.sum') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-go-
 
-      - name: Lint workflows
+      - name: Lint Workflows
         env:
           GH_TOKEN: ${{ github.token }}
         run: arbitre --online --shellcheck= --format github
 
-      - name: Check Go formatting
+      - name: Check Go Formatting
         run: mise run fmt-check
 
-      - name: Check Go module tidiness
+      - name: Check Go Modules
         run: mise run tidy-check
 
-      - name: Run Go lint
+      - name: Go Lint
         run: mise run lint
 
-      - name: Regenerate committed artifacts
+      - name: Regenerate Files
         run: mise run generate
 
-      - name: Check generated artifacts are committed
+      - name: Check Generated Files
         run: |
           generated_status=$(git status --short --untracked-files=all -- snipe-sync.schema.json)
           test -z "$generated_status" || {
@@ -81,11 +81,11 @@ jobs:
             exit 1
           }
 
-      - name: Run Go tests
+      - name: Go Tests
         run: mise run test
 
-      - name: Build application
+      - name: Build App
         run: mise run build
 
-      - name: Check vulnerabilities
+      - name: Check Vulnerabilities
         run: mise run vulncheck

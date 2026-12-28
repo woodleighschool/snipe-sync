@@ -44,6 +44,7 @@ run = "golangci-lint run"
 run = "go fmt ./..."
 
 [tasks.fmt-check]
+shell = "sh -ec"
 run = '''
 unformatted=$(gofmt -l .) || exit 1
 test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }

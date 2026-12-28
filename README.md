@@ -6,26 +6,11 @@
 [![Container](https://img.shields.io/badge/container-ghcr.io-2496ED?logo=github&logoColor=white)](https://github.com/orgs/woodleighschool/packages/container/package/snipe-sync)
 [![License](https://img.shields.io/github/license/woodleighschool/snipe-sync)](https://github.com/woodleighschool/snipe-sync/blob/main/LICENSE)
 
-Reconciles Microsoft Entra users and managed devices from Intune and Jamf Pro into Snipe-IT from one YAML policy. It can run once from the command line or continuously as a service.
-
-The command builds one deterministic plan from authoritative provider state and only writes that exact plan when run in apply mode.
-
-> [!WARNING]
-> This project may be unstable or have bugs, use with caution.
-> Also expect breaking changes between releases for now.
+Sync users from Microsoft Entra and devices from Intune and Jamf Pro into Snipe-IT using a YAML policy.
 
 ## 🚀 Usage
 
-Download CLI archives for macOS, Linux, or Windows from the [latest release](https://github.com/woodleighschool/snipe-sync/releases/latest), or use the container `ghcr.io/woodleighschool/snipe-sync:rolling`.
-
-Start with the example policy and an environment file for its `${...}` values:
-
-```bash
-cp config.example.yaml config.yaml
-touch .env
-```
-
-Fill `.env` with values for the `${...}` names in `config.yaml`. The container commands below read this file; export the same values in your shell when using a downloaded binary.
+Download the [CLI](https://github.com/woodleighschool/snipe-sync/releases/latest) for macOS, Linux or Windows. Save the [example policy](https://github.com/woodleighschool/snipe-sync/blob/main/config.example.yaml) as `config.yaml` and export the variables it references.
 
 | Command               | Behaviour                                    |
 | --------------------- | -------------------------------------------- |
@@ -34,38 +19,22 @@ Fill `.env` with values for the `${...}` names in `config.yaml`. The container c
 | `snipe-sync apply`    | Apply one reconciliation cycle and exit      |
 | `snipe-sync run`      | Apply immediately, then continue on interval |
 
-If `config.yaml` is in the current directory, `--config` may be omitted. Multiple `--config` flags apply overlays in order.
+Use `--config` to select another file. Repeat it to apply overlays in order.
 
-### Run once
+### Previewing Changes
 
-```bash
-snipe-sync apply
-```
-
-With the container:
+For the container, put the variables in `.env` and mount the policy read-only.
 
 ```bash
 docker run --rm \
   --env-file .env \
   --volume "$PWD/config.yaml:/config.yaml:ro" \
-  ghcr.io/woodleighschool/snipe-sync:rolling \
-  apply
+  ghcr.io/woodleighschool/snipe-sync:rolling plan
 ```
 
-### Run continuously
+Review department moves, check-ins and checkouts. Replace `plan` with `apply` to sync once using fresh inventory. Omitting the command starts `run` and writes immediately.
 
-```bash
-snipe-sync run
-```
-
-The container runs continuously by default:
-
-```bash
-docker run --rm \
-  --env-file .env \
-  --volume "$PWD/config.yaml:/config.yaml:ro" \
-  ghcr.io/woodleighschool/snipe-sync:rolling
-```
+### Reports
 
 Finite commands write their report to stdout. Long-running operations show progress
 on stderr, with counts in a terminal and occasional plain lines in pipes or CI.
@@ -83,11 +52,9 @@ progress. A reconciliation report includes every planned item, skipped field,
 warning and write outcome. An apply failure retains the partial results and an
 `error`. Failures before a result is available leave stdout empty.
 
-`run` writes JSON logs to stderr. Material cycles have an info summary with
-whole-run counts. Missing data and partial writes identify the affected asset.
+`run` writes JSON logs to stderr. Cycles with changes or warnings log a summary at `info`. Missing data and partial writes identify the affected asset.
 Routine policy decisions and unchanged cycles are available at debug level.
-`--log-level debug|info|warn|error` overrides the configured level. The daemon
-continues after a failed cycle. A failed one-shot `apply` exits unsuccessfully.
+`--log-level debug|info|warn|error` overrides the configured level. `run` continues after a failed cycle. A failed `apply` exits nonzero.
 
 ## ⚙️ Configuration
 
@@ -118,7 +85,7 @@ User selection, first-match location rules, and asset field skip rules use typed
 
 The process bootstraps a complete Entra user snapshot with a delta query, then advances an in-memory snapshot and cursor on later cycles. Configured group aliases use transitive group-member snapshots, avoiding a membership request for every user. User state and its cursor advance together only after the full delta round and all group snapshots complete; an expired cursor triggers a fresh bootstrap. Restarting the process also performs a fresh bootstrap.
 
-Intune, Jamf, and Snipe-IT remain complete bulk snapshots each cycle. Cycles run serially, and the poll interval starts after a cycle finishes. If any configured source fails or returns an incomplete page set, that cycle performs no writes.
+Intune, Jamf, and Snipe-IT remain complete bulk snapshots each cycle. Cycles run serially, and the poll interval starts after a cycle finishes. If a source fails or returns an incomplete inventory, the cycle skips all writes. A missing record can otherwise move a user or change an asset assignment.
 
 Users are created first, followed by updates and department moves for absent users. Only users missing from Entra move to the absent department. Excluded users and incomplete profiles keep their department. A department move preserves the account’s activation status. IDs returned for new users are then available to asset assignment. All asset patches complete before check-ins begin, and all check-ins complete before checkouts begin. An item failure stops later actions for that asset while independent items continue.
 
@@ -131,21 +98,4 @@ a later assignment fails or the run is interrupted.
 
 ## 🧑‍💻 Development
 
-Mise owns the toolchain and repository checks:
-
-```bash
-mise run build
-mise run generate
-mise run test
-mise run lint
-mise run fmt-check
-mise run vulncheck
-```
-
-Tests use local servers and synthetic identities; provider credentials are not required.
-
-Review the plan before using `run` against a live Snipe-IT instance.
-
-## 📄 License
-
-Licensed under the [Apache License 2.0](LICENSE).
+`mise run test` uses local servers and synthetic identities. Run `mise run generate` after changing the policy types.

@@ -10,7 +10,7 @@ Sync users from Microsoft Entra and devices from Intune and Jamf Pro into Snipe-
 
 ## 🚀 Usage
 
-Download the [CLI](https://github.com/woodleighschool/snipe-sync/releases/latest) for macOS, Linux or Windows. Save the [example policy](https://github.com/woodleighschool/snipe-sync/blob/main/config.example.yaml) as `config.yaml` and export the variables it references.
+Download the [CLI](https://github.com/woodleighschool/snipe-sync/releases/latest) for macOS, Linux or Windows. Save the [example policy](https://github.com/woodleighschool/snipe-sync/blob/main/config.example.yaml) as `config.yaml` and supply the referenced variables through the command's environment.
 
 | Command               | Behaviour                                    |
 | --------------------- | -------------------------------------------- |
@@ -23,11 +23,13 @@ Use `--config` to select another file. Repeat it to apply overlays in order.
 
 ### Previewing Changes
 
-For the container, put the variables in `.env` and mount the policy read-only.
+Run `snipe-sync plan` with your policy and read access to the live services. For a container, pass the named variables from the caller and mount the policy read-only.
 
 ```bash
 docker run --rm \
-  --env-file .env \
+  --env MICROSOFT_TENANT_ID --env MICROSOFT_CLIENT_ID --env MICROSOFT_CLIENT_SECRET \
+  --env JAMF_URL --env JAMF_CLIENT_ID --env JAMF_CLIENT_SECRET \
+  --env SNIPEIT_URL --env SNIPEIT_API_KEY \
   --volume "$PWD/config.yaml:/config.yaml:ro" \
   ghcr.io/woodleighschool/snipe-sync:rolling plan
 ```
@@ -83,18 +85,13 @@ User selection, first-match location rules, and asset field skip rules use typed
 
 ## 🔄 Reconciliation
 
-The process bootstraps a complete Entra user snapshot with a delta query, then advances an in-memory snapshot and cursor on later cycles. Configured group aliases use transitive group-member snapshots, avoiding a membership request for every user. User state and its cursor advance together only after the full delta round and all group snapshots complete; an expired cursor triggers a fresh bootstrap. Restarting the process also performs a fresh bootstrap.
+If any source fails or returns an incomplete inventory, the cycle skips all writes. The poll interval starts when the cycle finishes.
 
-Intune, Jamf, and Snipe-IT remain complete bulk snapshots each cycle. Cycles run serially, and the poll interval starts after a cycle finishes. If a source fails or returns an incomplete inventory, the cycle skips all writes. A missing record can otherwise move a user or change an asset assignment.
+Only users missing from Entra move to the absent department. Excluded users and users with incomplete profiles keep their department. A move preserves the account's activation status.
 
-Users are created first, followed by updates and department moves for absent users. Only users missing from Entra move to the absent department. Excluded users and incomplete profiles keep their department. A department move preserves the account’s activation status. IDs returned for new users are then available to asset assignment. All asset patches complete before check-ins begin, and all check-ins complete before checkouts begin. An item failure stops later actions for that asset while independent items continue.
+User changes run before asset updates. Assets are patched, checked in and then checked out. A failed operation blocks later steps for that asset. Independent items continue, and successful writes remain in place.
 
-Reports show individual user field changes and asset patch, check-in, and checkout
-operations. Apply outcomes distinguish `applied`, `failed`, `blocked`, and `not_attempted`.
-`applied` means the API call succeeded; the command does not read back the result.
-A blocked operation has a failed prerequisite; `not_attempted` operations did not
-start before the run stopped. Successful partial writes remain visible when
-a later assignment fails or the run is interrupted.
+`applied` means the API accepted the write. A failed prerequisite leaves the operation `blocked`. Operations still queued when the run stops are marked `not_attempted`.
 
 ## 🧑‍💻 Development
 

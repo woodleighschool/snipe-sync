@@ -15,16 +15,22 @@ linters:
     - exhaustive
     - gocheckcompilerdirectives
     - gocritic
+    - loggercheck
     - modernize
     - nilerr
+    - nilnesserr
     - nolintlint
     - revive
+    - rowserrcheck
     - sloglint
+    - sqlclosecheck
     - unparam
     - usetesting
     - wastedassign
     - whitespace
   settings:
+    errcheck:
+      check-type-assertions: true
     govet:
       enable-all: true
       disable:

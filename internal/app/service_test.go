@@ -433,3 +433,20 @@ func TestPlanningFailureRetainsEnrichmentWarning(t *testing.T) {
 		t.Fatalf("enrichment warning lost: %s", &logs)
 	}
 }
+
+func TestBlankSerialPreventsAbsenceWrites(t *testing.T) {
+	target := fixtureTarget()
+	target.snapshot.Users["missing@example.invalid"] = domain.TargetUser{ID: 7, DepartmentID: 5}
+	target.snapshot.Assets["SERIAL"] = domain.Asset{
+		ID: 42, SerialNumber: "SERIAL", Manufacturer: "Example Computers", Status: "Ready", StatusID: 2,
+		ManagedBy: "Primary MDM", AssignedToType: "user", AssignedToID: 7,
+	}
+	service := newTestService(t, &fakeIdentity{}, []DeviceSource{&fakeSource{
+		name: "primary", devices: []domain.Device{{ID: "unidentified", SerialNumber: " \t"}},
+	}}, target)
+	service.config.Assets.Absent.Enabled = true
+	result, err := service.Reconcile(t.Context(), true)
+	if err == nil || !strings.Contains(err.Error(), "serial") || result.Plan != nil || len(target.calls) != 0 {
+		t.Fatalf("incomplete inventory: err %v, target calls %v", err, target.calls)
+	}
+}

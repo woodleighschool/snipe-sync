@@ -23,6 +23,5 @@ func (d *Duration) UnmarshalText(text []byte) error {
 		return fmt.Errorf("invalid duration, expected a value such as 5m")
 	}
 	d.Duration = parsed
-	d.set = true
 	return nil
 }

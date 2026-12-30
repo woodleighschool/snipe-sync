@@ -173,3 +173,57 @@ func userEmails(users []domain.User) []string {
 	}
 	return emails
 }
+
+func TestIncompleteProfilesDoNotTriggerAbsenceWrites(t *testing.T) {
+	const email = "casey@example.invalid"
+	target := fixtureTarget()
+	target.snapshot.Users[email] = domain.TargetUser{ID: 7, DepartmentID: 5}
+	client := &fakeEntraClient{delta: func(link string) (microsoft.EntraUserDelta, error) {
+		change := microsoft.EntraUserChange{User: domain.User{Present: true, ID: "user-1", UserPrincipalName: email}}
+		switch link {
+		case "":
+			return microsoft.EntraUserDelta{Changes: []microsoft.EntraUserChange{change}, DeltaLink: "first"}, nil
+		case "first":
+			return microsoft.EntraUserDelta{Changes: []microsoft.EntraUserChange{change}, DeltaLink: "second"}, nil
+		default:
+			change.Removed = true
+			return microsoft.EntraUserDelta{Changes: []microsoft.EntraUserChange{change}, DeltaLink: "third"}, nil
+		}
+	}}
+	source := newEntraSource(client, []string{"example.invalid"}, nil)
+	service := newTestService(t, source, []DeviceSource{&fakeSource{name: "primary"}}, target)
+	for range 2 {
+		if _, err := service.Reconcile(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		if len(target.calls) != 0 {
+			t.Fatalf("blank given name triggered %v", target.calls)
+		}
+	}
+	result, err := service.Reconcile(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(target.calls, []string{"patch-user:7"}) || len(result.Plan.Users) != 1 ||
+		result.Plan.Users[0].Patch.DepartmentID == nil || *result.Plan.Users[0].Patch.DepartmentID != 17 {
+		t.Errorf("deletion: calls %v, plan %+v", target.calls, result.Plan.Users)
+	}
+}
+
+func TestUnidentifiableDeltaDoesNotAdvanceCursor(t *testing.T) {
+	client := &fakeEntraClient{delta: func(string) (microsoft.EntraUserDelta, error) {
+		return microsoft.EntraUserDelta{
+			Changes:   []microsoft.EntraUserChange{{User: domain.User{ID: "user-1", Present: true}}},
+			DeltaLink: "new",
+		}, nil
+	}}
+	source := newEntraSource(client, []string{"example.invalid"}, nil)
+	source.deltaLink = "old"
+	source.users["user-1"] = testEntraUser("user-1", "casey@example.invalid")
+	if _, _, err := source.ListUsers(t.Context()); err == nil {
+		t.Fatal("accepted delta without a user principal name")
+	}
+	if source.deltaLink != "old" || source.users["user-1"].UserPrincipalName != "casey@example.invalid" {
+		t.Error("unidentifiable record replaced the last complete snapshot")
+	}
+}

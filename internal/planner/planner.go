@@ -69,7 +69,7 @@ func New(cfg *config.Config, metadata Metadata) (*Planner, error) {
 		planner.domains[strings.ToLower(value)] = struct{}{}
 	}
 	for _, source := range cfg.Devices {
-		planner.sources[source.Name] = sourcePolicy{priority: source.Priority, managedBy: source.ManagedBy}
+		planner.sources[source.Name] = sourcePolicy{priority: *source.Priority, managedBy: source.ManagedBy}
 		planner.orderedSources = append(planner.orderedSources, source.Name)
 	}
 	sort.Slice(planner.orderedSources, func(left, right int) bool {
@@ -116,11 +116,6 @@ func New(cfg *config.Config, metadata Metadata) (*Planner, error) {
 
 // Plan produces a complete immutable reconciliation plan without performing writes.
 func (p *Planner) Plan(input Input) (Plan, error) {
-	for _, source := range p.orderedSources {
-		if _, complete := input.DevicesBySource[source]; !complete {
-			return Plan{}, fmt.Errorf("device source %q snapshot is incomplete", source)
-		}
-	}
 	users, userWarnings, err := p.planUsers(input.Users, input.TargetUsers)
 	if err != nil {
 		return Plan{}, err
@@ -241,7 +236,10 @@ func (p *Planner) planAssets(
 	targetUsers map[string]domain.TargetUser,
 	userPlans []UserPlan,
 ) ([]AssetPlan, error) {
-	devices := p.selectDevices(devicesBySource)
+	devices, err := p.selectDevices(devicesBySource)
+	if err != nil {
+		return nil, err
+	}
 	plannedCreates := make(map[string]struct{})
 	for _, user := range userPlans {
 		if user.Action == UserCreate {
@@ -296,14 +294,18 @@ func (p *Planner) planAssets(
 	return plans, nil
 }
 
-func (p *Planner) selectDevices(devicesBySource map[string][]domain.Device) map[string]domain.Device {
+func (p *Planner) selectDevices(devicesBySource map[string][]domain.Device) (map[string]domain.Device, error) {
 	selected := make(map[string]domain.Device)
 	for _, source := range p.orderedSources {
+		devices, complete := devicesBySource[source]
+		if !complete {
+			return nil, fmt.Errorf("device source %q snapshot is incomplete", source)
+		}
 		unique := make(map[string]domain.Device)
-		for _, raw := range devicesBySource[source] {
+		for _, raw := range devices {
 			device := normalizeDevice(raw, source)
 			if device.SerialNumber == "" {
-				continue
+				return nil, fmt.Errorf("device source %q: device %q has no serial number", source, device.ID)
 			}
 			previous, exists := unique[device.SerialNumber]
 			if !exists || newerDevice(device, previous) {
@@ -316,7 +318,7 @@ func (p *Planner) selectDevices(devicesBySource map[string][]domain.Device) map[
 			}
 		}
 	}
-	return selected
+	return selected, nil
 }
 
 func (p *Planner) planPresentAsset(

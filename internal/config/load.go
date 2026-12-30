@@ -43,7 +43,7 @@ func load(paths []string, environment map[string]string) (*Config, error) {
 	if err := substituteEnvironment(&document, environment, bindings); err != nil {
 		return nil, err
 	}
-	var cfg Config
+	cfg := defaultConfig()
 	if err := document.Load(&cfg, yaml.WithKnownFields()); err != nil {
 		// A type error can quote even a truncated prefix of the substituted value.
 		if problems, ok := errors.AsType[*yaml.LoadErrors](err); ok {
@@ -57,7 +57,6 @@ func load(paths []string, environment map[string]string) (*Config, error) {
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 
-	cfg.applyDefaults()
 	if err := env.ParseWithOptions(&cfg, env.Options{
 		Environment: environment,
 		Prefix:      "SNIPE_SYNC_",
@@ -95,17 +94,20 @@ func readDocument(path string) (yaml.Node, error) {
 	if err := yaml.Load(data, &document); err != nil {
 		return yaml.Node{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	if err := rejectDuplicateKeys(&document); err != nil {
+	if err := validateYAML(&document); err != nil {
 		return yaml.Node{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	return document, nil
 }
 
-func rejectDuplicateKeys(node *yaml.Node) error {
+func validateYAML(node *yaml.Node) error {
 	if node.Kind == yaml.MappingNode {
 		seen := make(map[string]struct{}, len(node.Content)/2)
 		for index := 0; index < len(node.Content); index += 2 {
 			key := node.Content[index]
+			if node.Content[index+1].Tag == "!!null" {
+				return fmt.Errorf("mapping key %q must have a value", key.Value)
+			}
 			identity := key.Tag + "\x00" + key.Value
 			if _, exists := seen[identity]; exists {
 				return fmt.Errorf("mapping key %q is duplicated", key.Value)
@@ -114,7 +116,10 @@ func rejectDuplicateKeys(node *yaml.Node) error {
 		}
 	}
 	for _, child := range node.Content {
-		if err := rejectDuplicateKeys(child); err != nil {
+		if node.Kind == yaml.SequenceNode && child.Tag == "!!null" {
+			return fmt.Errorf("list item on line %d must have a value", child.Line)
+		}
+		if err := validateYAML(child); err != nil {
 			return err
 		}
 	}

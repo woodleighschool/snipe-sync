@@ -53,7 +53,7 @@ type DeviceSource struct {
 	Name       string `yaml:"name"`
 	Type       string `yaml:"type"       jsonschema:"enum=intune,enum=jamf"`
 	Connection string `yaml:"connection"`
-	Priority   int    `yaml:"priority"`
+	Priority   *int   `yaml:"priority"`
 	ManagedBy  string `yaml:"managed_by,omitempty"`
 }
 
@@ -61,7 +61,7 @@ type DeviceSource struct {
 type Target struct {
 	Type       string `yaml:"type"       jsonschema:"enum=snipeit"`
 	Connection string `yaml:"connection"`
-	Timezone   string `yaml:"timezone"`
+	Timezone   string `yaml:"timezone" jsonschema:"minLength=1"`
 }
 
 // UserPolicy controls Entra selection and Snipe user lifecycle policy.
@@ -145,6 +145,4 @@ type AssetSkipProgram struct {
 // Duration is a configuration duration parsed with time.ParseDuration.
 type Duration struct {
 	time.Duration
-
-	set bool
 }

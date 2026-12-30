@@ -133,7 +133,17 @@ func (s *entraSource) ListUsers(ctx context.Context) ([]domain.User, []string, e
 		maps.Copy(usersByID, s.users)
 	}
 	for _, change := range delta.Changes {
-		if change.Removed || !s.includes(change.User) {
+		if change.Removed {
+			delete(usersByID, change.User.ID)
+			continue
+		}
+		// Preserve presence even when a profile is incomplete. The planner
+		// decides whether to update it after the delta is materialised.
+		name, suffix, ok := strings.CutLast(change.User.UserPrincipalName, "@")
+		if !ok || name == "" || suffix == "" {
+			return nil, nil, fmt.Errorf("no usable principal name for Entra user %q", change.User.ID)
+		}
+		if _, inScope := s.domains[suffix]; !inScope {
 			delete(usersByID, change.User.ID)
 			continue
 		}
@@ -158,18 +168,6 @@ func (s *entraSource) ListUsers(ctx context.Context) ([]domain.User, []string, e
 	s.users = usersByID
 	s.deltaLink = delta.DeltaLink
 	return users, nil, nil
-}
-
-func (s *entraSource) includes(user domain.User) bool {
-	if user.UserPrincipalName == "" || strings.Contains(user.UserPrincipalName, "#ext#") || user.GivenName == "" {
-		return false
-	}
-	separator := strings.LastIndexByte(user.UserPrincipalName, '@')
-	if separator < 0 {
-		return false
-	}
-	_, ok := s.domains[user.UserPrincipalName[separator+1:]]
-	return ok
 }
 
 func (s *entraSource) listGroups(ctx context.Context) (map[string][]string, error) {

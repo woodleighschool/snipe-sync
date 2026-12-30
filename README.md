@@ -83,6 +83,8 @@ User selection, first-match location rules, and asset field skip rules use typed
 
 [`snipe-sync.schema.json`](snipe-sync.schema.json) provides the structural YAML contract for editors.
 
+Every device source needs a distinct integer priority. Higher numbers win for the same serial number. Set `target.timezone` to the Snipe-IT time zone for checkout timestamps, independently of the process clock.
+
 ## 🔄 Reconciliation
 
 If any source fails or returns an incomplete inventory, the cycle skips all writes. The poll interval starts when the cycle finishes.

@@ -252,3 +252,41 @@ func TestLoadRejectsAmbiguousOverlay(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRequiresSourcePrioritiesAndTargetZone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ field, line, replacement string }{
+		{"priority", "    priority: 100", ""},
+		{"priority", "    priority: 100", "    priority: null"},
+		{"timezone", "  timezone: Australia/Melbourne", ""},
+		{"timezone", "  timezone: Australia/Melbourne", "  timezone: ''"},
+		{"timezone", "  timezone: Australia/Melbourne", "  timezone: Local"},
+	} {
+		path := writeConfig(t, "config.yaml", strings.Replace(validConfig, tc.line, tc.replacement, 1))
+		if _, err := load([]string{path}, nil); err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Errorf("%s replaced with %q: %v", tc.line, tc.replacement, err)
+		}
+	}
+	path := writeConfig(t, "config.yaml", strings.Replace(validConfig, "priority: 100", "priority: 0", 1))
+	if _, err := load([]string{path}, nil); err != nil {
+		t.Fatalf("explicit zero priority: %v", err)
+	}
+}
+
+func TestNullOverlayDoesNotResetInterval(t *testing.T) {
+	t.Parallel()
+	base := writeConfig(t, "base.yaml", validConfig)
+	overlay := writeConfig(t, "overlay.yaml", "reconcile:\n  poll_interval: null\n")
+	if _, err := load([]string{base, overlay}, nil); err == nil || !strings.Contains(err.Error(), "poll_interval") {
+		t.Fatalf("null poll interval: %v", err)
+	}
+}
+
+func TestRejectsNullListItem(t *testing.T) {
+	t.Parallel()
+	data := strings.Replace(validConfig, "[example.invalid]", "[example.invalid, null]", 1)
+	path := writeConfig(t, "policy.yaml", data)
+	if _, err := load([]string{path}, nil); err == nil || !strings.Contains(err.Error(), "list item") {
+		t.Fatalf("null list item: %v", err)
+	}
+}

@@ -16,24 +16,20 @@ const supportedVersion = 1
 
 var identifierPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
-func (c *Config) applyDefaults() {
-	if c.LogLevel == "" {
-		c.LogLevel = "info"
+func defaultConfig() Config {
+	return Config{
+		LogLevel:  "info",
+		Reconcile: Reconcile{PollInterval: Duration{time.Minute}},
+		Users:     UserPolicy{IncludeWhen: "true"},
 	}
-	if !c.Reconcile.PollInterval.set {
-		c.Reconcile.PollInterval.Duration = time.Minute
-	}
-	if strings.TrimSpace(c.Users.IncludeWhen) == "" {
-		c.Users.IncludeWhen = "true"
-	}
+}
+
+func (c *Config) normalize() {
 	for index := range c.Devices {
 		if strings.TrimSpace(c.Devices[index].ManagedBy) == "" {
 			c.Devices[index].ManagedBy = c.Devices[index].Name
 		}
 	}
-}
-
-func (c *Config) normalize() {
 	c.LogLevel = strings.ToLower(strings.TrimSpace(c.LogLevel))
 }
 
@@ -190,10 +186,13 @@ func (c *Config) validateDevices() error {
 			return fmt.Errorf("%s.type %q is configured more than once", path, source.Type)
 		}
 		seenTypes[source.Type] = struct{}{}
-		if _, exists := seenPriorities[source.Priority]; exists {
-			return fmt.Errorf("%s.priority %d is duplicated", path, source.Priority)
+		if source.Priority == nil {
+			return fmt.Errorf("%s.priority is required", path)
 		}
-		seenPriorities[source.Priority] = struct{}{}
+		if _, exists := seenPriorities[*source.Priority]; exists {
+			return fmt.Errorf("%s.priority %d is duplicated", path, *source.Priority)
+		}
+		seenPriorities[*source.Priority] = struct{}{}
 		connection, ok := c.Connections[source.Connection]
 		if !ok {
 			return fmt.Errorf("%s.connection %q does not exist", path, source.Connection)
@@ -224,6 +223,9 @@ func (c *Config) validateTarget() error {
 	}
 	if connection.Type != "snipeit" {
 		return fmt.Errorf("target requires a snipeit connection")
+	}
+	if c.Target.Timezone == "" || c.Target.Timezone == "Local" {
+		return fmt.Errorf("target.timezone must name a time zone")
 	}
 	if _, err := time.LoadLocation(c.Target.Timezone); err != nil {
 		return fmt.Errorf("target.timezone: %w", err)

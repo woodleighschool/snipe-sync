@@ -146,7 +146,7 @@ func writeUser(text *strings.Builder, style textStyle, user planner.UserPlan, op
 		action += ": " + operationText(op)
 	}
 	fmt.Fprintln(text, style.heading(subject, op.Status), action)
-	writeUserFields(text, user)
+	writeUserFields(text, style, user)
 }
 
 func writeAsset(text *strings.Builder, style textStyle, asset planner.AssetPlan, op app.AssetResult, status string, verbose, apply bool) {
@@ -167,14 +167,14 @@ func writeAsset(text *strings.Builder, style textStyle, asset planner.AssetPlan,
 	}
 	fmt.Fprintln(text, style.heading(subject, mark), label)
 	if verbose && asset.SkipReason != "" {
-		fmt.Fprintf(text, "  Policy: %s\n", reportText(asset.SkipReason))
+		fmt.Fprintln(text, "  "+style.label("Policy"), reportText(asset.SkipReason))
 	}
 	if verbose && len(asset.SkippedFields) > 0 {
 		fields := make([]string, 0, len(asset.SkippedFields))
 		for _, field := range asset.SkippedFields {
 			fields = append(fields, string(field))
 		}
-		fmt.Fprintf(text, "  Fields skipped by policy: %s\n", strings.Join(fields, ", "))
+		fmt.Fprintln(text, "  "+style.label("Fields skipped by policy"), strings.Join(fields, ", "))
 	}
 	if asset.Warning != "" && asset.Result == planner.AssetChange {
 		fmt.Fprintln(text, "  "+style.marker("warning"), reportText(asset.Warning))
@@ -190,24 +190,24 @@ func writeAsset(text *strings.Builder, style textStyle, asset planner.AssetPlan,
 			indent = "    "
 		}
 		if asset.Patch.Name != nil {
-			writeField(text, indent, "name", asset.CurrentName, *asset.Patch.Name)
+			style.writeField(text, indent, "name", asset.CurrentName, *asset.Patch.Name)
 		}
 		if asset.Patch.ManagedBy != nil {
-			writeField(text, indent, "managed_by", asset.CurrentManagedBy, *asset.Patch.ManagedBy)
+			style.writeField(text, indent, "managed_by", asset.CurrentManagedBy, *asset.Patch.ManagedBy)
 		}
 		if asset.Patch.StatusID != nil {
-			writeField(text, indent, "status", asset.CurrentStatus, asset.DesiredStatus)
+			style.writeField(text, indent, "status", asset.CurrentStatus, asset.DesiredStatus)
 		}
 	}
 	if !showWrites {
 		if asset.Checkin || asset.CheckoutUser != "" {
-			writeField(text, "  ", "assignment", asset.CurrentAssignment, asset.CheckoutUser)
+			style.writeField(text, "  ", "assignment", asset.CurrentAssignment, asset.CheckoutUser)
 		}
 		return
 	}
 	if asset.Checkin {
 		writeOperation(text, style, "checkin", operationResult(apply, op.Checkin))
-		writeField(text, "    ", "assignment", asset.CurrentAssignment, "")
+		style.writeField(text, "    ", "assignment", asset.CurrentAssignment, "")
 	}
 	if asset.CheckoutUser != "" {
 		writeOperation(text, style, "checkout", operationResult(apply, op.Checkout))
@@ -215,7 +215,7 @@ func writeAsset(text *strings.Builder, style textStyle, asset planner.AssetPlan,
 		if asset.Checkin {
 			before = ""
 		}
-		writeField(text, "    ", "assignment", before, asset.CheckoutUser)
+		style.writeField(text, "    ", "assignment", before, asset.CheckoutUser)
 	}
 }
 
@@ -239,10 +239,10 @@ func operationText(result app.OperationResult) string {
 
 func writeOperation(text *strings.Builder, style textStyle, name string, result app.OperationResult) {
 	if result.Status == "planned" {
-		fmt.Fprintf(text, "  %s:\n", name)
+		fmt.Fprintln(text, "  "+style.label(name))
 		return
 	}
-	fmt.Fprintf(text, "  %s %s: %s\n", style.marker(result.Status), name, operationText(result))
+	fmt.Fprintln(text, "  "+style.marker(result.Status), style.label(name), operationText(result))
 }
 
 type outcomeCount struct {
@@ -258,7 +258,7 @@ func outcomeLine(text *strings.Builder, label string, counts []outcomeCount) {
 		}
 	}
 	if len(parts) > 0 {
-		fmt.Fprintf(text, "  %s: %s\n", label, strings.Join(parts, ", "))
+		fmt.Fprintln(text, "  "+label, strings.Join(parts, ", "))
 	}
 }
 
@@ -294,8 +294,8 @@ func writeSummary(text *strings.Builder, style textStyle, report reconciliationR
 		status = "warning"
 	}
 	fmt.Fprintln(text, style.heading(command, status), quantity(t.Users, "user")+",", quantity(t.Assets, "asset"))
-	outcomeLine(text, "Users", append(users, outcomeCount{t.UserActions[planner.UserNoop], "unchanged"}))
-	outcomeLine(text, "Assets", append(assets,
+	outcomeLine(text, style.label("Users"), append(users, outcomeCount{t.UserActions[planner.UserNoop], "unchanged"}))
+	outcomeLine(text, style.label("Assets"), append(assets,
 		outcomeCount{t.AssetResults[planner.AssetUnchanged], "unchanged"},
 		outcomeCount{t.AssetResults[planner.AssetExcluded], "skipped by policy"},
 		outcomeCount{t.AssetResults[planner.AssetSkipped], "skipped for missing data"},
@@ -312,7 +312,7 @@ func writeSummary(text *strings.Builder, style textStyle, report reconciliationR
 	}
 }
 
-func writeUserFields(text *strings.Builder, user planner.UserPlan) {
+func writeUserFields(text *strings.Builder, style textStyle, user planner.UserPlan) {
 	current := domain.TargetUser{}
 	if user.Current != nil {
 		current = *user.Current
@@ -329,9 +329,9 @@ func writeUserFields(text *strings.Builder, user planner.UserPlan) {
 	} {
 		if field.after != nil {
 			if user.Action == planner.UserCreate {
-				fmt.Fprintf(text, "  %s: %s\n", field.name, strconv.Quote(*field.after))
+				fmt.Fprintln(text, "  "+style.label(field.name), strconv.Quote(*field.after))
 			} else {
-				writeField(text, "  ", field.name, field.before, *field.after)
+				style.writeField(text, "  ", field.name, field.before, *field.after)
 			}
 		}
 	}
@@ -345,16 +345,16 @@ func writeUserFields(text *strings.Builder, user planner.UserPlan) {
 	} {
 		if field.after != nil {
 			if user.Action == planner.UserCreate {
-				fmt.Fprintf(text, "  %s: %d\n", field.name, *field.after)
+				fmt.Fprintln(text, "  "+style.label(field.name), *field.after)
 			} else {
-				fmt.Fprintf(text, "  %s: %d → %d\n", field.name, field.before, *field.after)
+				fmt.Fprintln(text, "  "+style.label(field.name), style.change(strconv.FormatInt(field.before, 10), strconv.FormatInt(*field.after, 10)))
 			}
 		}
 	}
 }
 
-func writeField(text *strings.Builder, indent, name, before, after string) {
-	fmt.Fprintf(text, "%s%s: %s → %s\n", indent, name, strconv.Quote(before), strconv.Quote(after))
+func (s textStyle) writeField(text *strings.Builder, indent, name, before, after string) {
+	fmt.Fprintln(text, indent+s.label(name), s.change(strconv.Quote(before), strconv.Quote(after)))
 }
 
 // reportText escapes the characters in one value that could reshape a report

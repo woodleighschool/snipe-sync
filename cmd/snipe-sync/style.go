@@ -34,6 +34,14 @@ func (s textStyle) paint(text string, attributes ...color.Attribute) string {
 	return style.Sprint(text)
 }
 
+func (s textStyle) label(name string) string {
+	return s.paint(name+":", color.FgCyan)
+}
+
+func (s textStyle) change(before, after string) string {
+	return s.paint(before, color.Faint) + " → " + after
+}
+
 func (s textStyle) heading(subject, status string) string {
 	return s.marker(status) + " " + s.paint(subject+":", color.Bold)
 }
